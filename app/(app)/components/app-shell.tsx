@@ -31,17 +31,19 @@ export function AppShell({ tenantName, userPhone, children }: AppShellProps) {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="flex min-h-screen">
-        <aside className="hidden w-60 shrink-0 md:block">
+        <aside className="hidden w-60 shrink-0 md:block" data-testid="app-shell-sidebar">
           <Sidebar />
         </aside>
 
-        <div className="flex min-h-screen flex-1 flex-col">
+        {/* min-w-0 lets this column shrink below its content's min-content width,
+            so wide children scroll inside themselves instead of widening the page. */}
+        <div className="flex min-h-screen min-w-0 flex-1 flex-col" data-testid="app-shell-content">
           <TopBar
             onOpenDrawer={() => setDrawerOpen(true)}
             tenantName={tenantName}
             userPhone={userPhone}
           />
-          <main className="flex-1">{children}</main>
+          <main className="min-w-0 flex-1">{children}</main>
         </div>
       </div>
 

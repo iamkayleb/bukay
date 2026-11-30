@@ -27,10 +27,10 @@ export function TopBar({ tenantName, userPhone, onOpenDrawer }: TopBarProps) {
 
   return (
     <header className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950 px-4 py-3 sm:px-6">
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <button
           aria-label="Open navigation menu"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-800 text-slate-200 hover:border-emerald-400 md:hidden"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-800 text-slate-200 hover:border-emerald-400 md:hidden"
           onClick={onOpenDrawer}
           type="button"
         >
@@ -50,14 +50,17 @@ export function TopBar({ tenantName, userPhone, onOpenDrawer }: TopBarProps) {
             <line x1="3" x2="21" y1="18" y2="18" />
           </svg>
         </button>
-        <div>
+        <div className="min-w-0">
           <p className="text-xs uppercase tracking-[0.18em] text-emerald-300">Tenant</p>
-          <h1 className="text-sm font-semibold text-white sm:text-base" data-testid="tenant-name">
+          <h1
+            className="truncate text-sm font-semibold text-white sm:text-base"
+            data-testid="tenant-name"
+          >
             {tenantName}
           </h1>
         </div>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3">
         {userPhone ? (
           <span className="hidden text-xs text-slate-400 sm:inline" data-testid="user-phone">
             {userPhone}
