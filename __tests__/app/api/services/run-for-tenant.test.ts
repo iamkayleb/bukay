@@ -25,7 +25,10 @@ describe("runForTenant", () => {
   });
 
   it("returns 401 when the session cookie is missing a tenant id", async () => {
-    const res = await runForTenant(new NextRequest("http://localhost/api/services"), async () => "ok");
+    const res = await runForTenant(
+      new NextRequest("http://localhost/api/services"),
+      async () => "ok"
+    );
     expect((res as Response).status).toBe(401);
   });
 
