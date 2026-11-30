@@ -92,16 +92,22 @@ export async function ServicesList() {
     >
       {services.map((service) => (
         <li
-          className="flex flex-col gap-1 px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
+          data-testid="service-row"
+          className="flex flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
           key={service.id}
         >
-          <div>
-            <p className="font-medium text-white">{service.name}</p>
+          <div className="min-w-0">
+            <p className="break-words font-medium text-white">{service.name}</p>
             {service.description ? (
-              <p className="mt-1 text-sm text-slate-400">{service.description}</p>
+              <p className="mt-1 break-words text-sm text-slate-400">{service.description}</p>
             ) : null}
           </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-300">
+          {/* Below sm (640px) duration, buffer, price and status stack vertically so
+              they read top-to-bottom on a phone instead of wrapping mid-row. */}
+          <div
+            data-testid="service-details"
+            className="flex flex-col gap-1 text-sm text-slate-300 sm:shrink-0 sm:flex-row sm:gap-x-4"
+          >
             <span>{service.durationMinutes} min</span>
             <span>{service.bufferMinutes} min buffer</span>
             <span>{formatPrice(service.priceCents, service.currency)}</span>
