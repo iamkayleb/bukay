@@ -74,6 +74,8 @@ function formatPaymentDate(value: Date): string {
   }).format(value);
 }
 
+const CELL = "block sm:table-cell sm:px-4 sm:py-3";
+
 export function PaymentsList({ payments }: { payments: PaymentRow[] }) {
   if (payments.length === 0) {
     return (
@@ -83,10 +85,14 @@ export function PaymentsList({ payments }: { payments: PaymentRow[] }) {
     );
   }
 
+  // Below sm (640px) the table collapses: the header row is hidden and each payment
+  // stacks client, service, amount, status and date top-to-bottom so five columns
+  // never force the page wider than a phone. Explicit roles keep the table
+  // semantics that some screen readers drop when a table's display is changed.
   return (
     <div className="overflow-hidden rounded-lg border border-slate-800">
-      <table aria-label="Payments" className="w-full text-left text-sm">
-        <thead className="border-b border-slate-800 bg-slate-900/60 text-xs uppercase tracking-wide text-slate-400">
+      <table aria-label="Payments" role="table" className="block w-full text-left text-sm sm:table">
+        <thead className="hidden border-b border-slate-800 bg-slate-900/60 text-xs uppercase tracking-wide text-slate-400 sm:table-header-group">
           <tr>
             <th className="px-4 py-3 font-medium">Client</th>
             <th className="px-4 py-3 font-medium">Service</th>
@@ -95,16 +101,27 @@ export function PaymentsList({ payments }: { payments: PaymentRow[] }) {
             <th className="px-4 py-3 font-medium">Date</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800">
+        <tbody role="rowgroup" className="block divide-y divide-slate-800 sm:table-row-group">
           {payments.map((payment) => (
-            <tr key={payment.id}>
-              <td className="px-4 py-3 font-medium text-white">{payment.clientName}</td>
-              <td className="px-4 py-3 text-slate-300">{payment.serviceName}</td>
-              <td className="px-4 py-3 text-slate-300">
+            <tr
+              data-testid="payment-row"
+              role="row"
+              className="flex flex-col gap-1 px-4 py-4 sm:table-row sm:p-0"
+              key={payment.id}
+            >
+              <td role="cell" className={`${CELL} break-words font-medium text-white`}>
+                {payment.clientName}
+              </td>
+              <td role="cell" className={`${CELL} break-words text-slate-300`}>
+                {payment.serviceName}
+              </td>
+              <td role="cell" className={`${CELL} text-slate-300`}>
                 {formatPrice(payment.amountCents, payment.currency)}
               </td>
-              <td className="px-4 py-3 text-slate-300">{payment.status}</td>
-              <td className="px-4 py-3 text-slate-300">
+              <td role="cell" className={`${CELL} text-slate-300`}>
+                {payment.status}
+              </td>
+              <td role="cell" className={`${CELL} text-slate-300`}>
                 <time dateTime={payment.createdAt.toISOString()}>
                   {formatPaymentDate(payment.createdAt)}
                 </time>

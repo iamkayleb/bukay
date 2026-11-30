@@ -8,6 +8,7 @@ type ServiceRow = {
   description: string | null;
   durationMinutes: number;
   priceCents: number;
+  bufferMinutes?: number;
   currency: string;
   active: boolean;
 };
@@ -142,6 +143,54 @@ describe("ServicesList", () => {
     expect(html).toContain("Classic Haircut");
     expect(html).not.toContain("Other Tenant Facial");
     expect(state.services.filter((row) => row.tenantId === "tenant-2")).toHaveLength(1);
+  });
+});
+
+function classesOf(html: string, testId: string): string[] {
+  const match = html.match(new RegExp(`<[^>]*data-testid="${testId}"[^>]*>`));
+  expect(match, `element with data-testid="${testId}"`).not.toBeNull();
+  const cls = match![0].match(/class="([^"]*)"/);
+  return cls ? cls[1].split(/\s+/) : [];
+}
+
+describe("ServicesList at phone width", () => {
+  it("stacks duration, buffer, price and status vertically below 640px", async () => {
+    signInAs("tenant-1");
+    state.services = [service({ bufferMinutes: 10 })];
+
+    const html = renderToStaticMarkup(await ServicesList());
+    const details = classesOf(html, "service-details");
+
+    expect(details).toContain("flex");
+    expect(details).toContain("flex-col");
+    expect(details).toContain("sm:flex-row");
+    expect(details).not.toContain("flex-row");
+    expect(details).not.toContain("flex-wrap");
+    expect(html).toMatch(
+      /data-testid="service-details"[^>]*><span>30 min<\/span><span>10 min buffer<\/span><span>[^<]*50\.00<\/span><span>Active<\/span>/
+    );
+  });
+
+  it("stacks the name block above the details below 640px", async () => {
+    signInAs("tenant-1");
+    state.services = [service()];
+
+    const row = classesOf(renderToStaticMarkup(await ServicesList()), "service-row");
+
+    expect(row).toContain("flex-col");
+    expect(row).toContain("sm:flex-row");
+    expect(row).not.toContain("flex-row");
+  });
+
+  it("lets a long name or description wrap instead of widening the row", async () => {
+    signInAs("tenant-1");
+    state.services = [service({ name: "A".repeat(80), description: "B".repeat(120) })];
+
+    const html = renderToStaticMarkup(await ServicesList());
+
+    expect(html).toMatch(/<div class="min-w-0"><p class="[^"]*\bbreak-words\b[^"]*">A{80}<\/p>/);
+    expect(html).toMatch(/<p class="[^"]*\bbreak-words\b[^"]*">B{120}<\/p>/);
+    expect(html).not.toMatch(/\b(?:min-)?w-\[(?:39[1-9]|[4-9]\d\d|\d{4,})px\]/);
   });
 });
 

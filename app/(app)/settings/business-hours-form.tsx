@@ -107,30 +107,35 @@ export function BusinessHoursForm({ initialHours }: BusinessHoursFormProps) {
           const row = hours.find((entry) => entry.dayOfWeek === dayOfWeek)!;
           const name = DAY_NAMES[dayOfWeek];
           return (
+            // Below sm (640px) the day name, opening/closing times and closed toggle
+            // stack vertically so a row never needs more width than a phone has.
             <div
-              className="flex flex-wrap items-center gap-3 py-3"
+              className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
               data-day-of-week={dayOfWeek}
+              data-testid="business-hours-day"
               key={dayOfWeek}
             >
-              <span className="w-24 text-sm font-medium text-slate-200">{name}</span>
-              <input
-                aria-label={`${name} opens at`}
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white disabled:opacity-40"
-                disabled={row.isClosed || pending}
-                onChange={(event) => update(dayOfWeek, { opensAt: event.target.value })}
-                type="time"
-                value={row.opensAt}
-              />
-              <span className="text-sm text-slate-500">to</span>
-              <input
-                aria-label={`${name} closes at`}
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white disabled:opacity-40"
-                disabled={row.isClosed || pending}
-                onChange={(event) => update(dayOfWeek, { closesAt: event.target.value })}
-                type="time"
-                value={row.closesAt}
-              />
-              <label className="ml-auto inline-flex items-center gap-2 text-sm text-slate-300">
+              <span className="text-sm font-medium text-slate-200 sm:w-24 sm:shrink-0">{name}</span>
+              <div className="flex min-w-0 items-center gap-3" data-testid="business-hours-times">
+                <input
+                  aria-label={`${name} opens at`}
+                  className="min-w-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white disabled:opacity-40"
+                  disabled={row.isClosed || pending}
+                  onChange={(event) => update(dayOfWeek, { opensAt: event.target.value })}
+                  type="time"
+                  value={row.opensAt}
+                />
+                <span className="text-sm text-slate-500">to</span>
+                <input
+                  aria-label={`${name} closes at`}
+                  className="min-w-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white disabled:opacity-40"
+                  disabled={row.isClosed || pending}
+                  onChange={(event) => update(dayOfWeek, { closesAt: event.target.value })}
+                  type="time"
+                  value={row.closesAt}
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-sm text-slate-300 sm:ml-auto">
                 <input
                   aria-label={`${name} closed`}
                   checked={row.isClosed}
@@ -146,7 +151,7 @@ export function BusinessHoursForm({ initialHours }: BusinessHoursFormProps) {
         })}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
           disabled={pending}

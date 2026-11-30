@@ -255,7 +255,9 @@ async function bookingPageSlotDays(serviceId: string): Promise<number[]> {
 
 function closedDays(html: string): number[] {
   return (
-    [...html.matchAll(/data-day-of-week="(\d)"[\s\S]*?<\/div>/g)]
+    // Each row runs from its day marker to that day's closed checkbox, so nested
+    // wrappers inside the row (e.g. the times group) don't cut the match short.
+    [...html.matchAll(/data-day-of-week="(\d)"[\s\S]*?aria-label="\w+ closed"[^>]*>/g)]
       // `checked` is not adjacent to `aria-label` in the rendered tag: React emits
       // attributes in its own order (aria-label, class, type, checked), not JSX
       // source order. Requiring adjacency matched nothing and reported every day

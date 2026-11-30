@@ -1,13 +1,82 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { calendarDayRange, dateInZone } from "@/app/lib/calendar";
-type Booking = {
+export type Booking = {
   id: string;
   startsAt: string;
   status: string;
   client: { name: string };
   service: { name: string };
 };
+const actionButtonClass =
+  "rounded border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-50 sm:px-2 sm:py-1";
+
+// Below sm (640px) each booking's details stack vertically so the client name,
+// service, time and controls all fit a phone screen without sideways scrolling.
+export function BookingRow({
+  booking,
+  timeZone,
+  busy,
+  onCancel,
+  onReschedule,
+  onNoShow,
+}: {
+  booking: Booking;
+  timeZone: string;
+  busy: boolean;
+  onCancel: (booking: Booking) => void;
+  onReschedule: (booking: Booking) => void;
+  onNoShow: (booking: Booking) => void;
+}) {
+  return (
+    <li
+      data-testid="booking-row"
+      className="flex flex-col gap-2 p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4"
+    >
+      <div className="min-w-0">
+        <p className="break-words font-semibold">{booking.client.name}</p>
+        <p className="break-words">{booking.service.name}</p>
+      </div>
+      <time dateTime={booking.startsAt}>
+        {new Intl.DateTimeFormat("en-NG", {
+          timeZone,
+          hour: "numeric",
+          minute: "2-digit",
+        }).format(new Date(booking.startsAt))}
+      </time>
+      <span>{booking.status}</span>
+      {booking.status !== "cancelled" ? (
+        <div data-testid="booking-actions" className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={actionButtonClass}
+            disabled={busy}
+            onClick={() => onCancel(booking)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={actionButtonClass}
+            disabled={busy}
+            onClick={() => onReschedule(booking)}
+          >
+            Reschedule
+          </button>
+          <button
+            type="button"
+            className={actionButtonClass}
+            disabled={busy}
+            onClick={() => onNoShow(booking)}
+          >
+            No-show
+          </button>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 export function DayView({ tenantId, timeZone }: { tenantId: string | null; timeZone: string }) {
   const [date, setDate] = useState("");
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -148,51 +217,15 @@ export function DayView({ tenantId, timeZone }: { tenantId: string | null; timeZ
             className="divide-y divide-slate-800 rounded border border-slate-800"
           >
             {bookings.map((booking) => (
-              <li
+              <BookingRow
                 key={booking.id}
-                className="flex flex-wrap items-center justify-between gap-4 p-4"
-              >
-                <div>
-                  <p className="font-semibold">{booking.client.name}</p>
-                  <p>{booking.service.name}</p>
-                </div>
-                <time dateTime={booking.startsAt}>
-                  {new Intl.DateTimeFormat("en-NG", {
-                    timeZone,
-                    hour: "numeric",
-                    minute: "2-digit",
-                  }).format(new Date(booking.startsAt))}
-                </time>
-                <span>{booking.status}</span>
-                {booking.status !== "cancelled" ? (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="rounded border border-slate-600 px-2 py-1 text-sm hover:bg-slate-800 disabled:opacity-50"
-                      disabled={busyId === booking.id}
-                      onClick={() => handleCancel(booking)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded border border-slate-600 px-2 py-1 text-sm hover:bg-slate-800 disabled:opacity-50"
-                      disabled={busyId === booking.id}
-                      onClick={() => handleReschedule(booking)}
-                    >
-                      Reschedule
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded border border-slate-600 px-2 py-1 text-sm hover:bg-slate-800 disabled:opacity-50"
-                      disabled={busyId === booking.id}
-                      onClick={() => handleNoShow(booking)}
-                    >
-                      No-show
-                    </button>
-                  </div>
-                ) : null}
-              </li>
+                booking={booking}
+                timeZone={timeZone}
+                busy={busyId === booking.id}
+                onCancel={handleCancel}
+                onReschedule={handleReschedule}
+                onNoShow={handleNoShow}
+              />
             ))}
           </ul>
         )}
