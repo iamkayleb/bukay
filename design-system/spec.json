@@ -1,0 +1,137 @@
+{
+  "$comment": [
+    "The design specification for Bukay, in a form that can be read and enforced.",
+    "",
+    "This file is the single source of truth for three readers:",
+    "  1. An agent writing an issue, which references sections of it instead of",
+    "     re-describing style badly.",
+    "  2. An agent building a screen, via docs/PRODUCT.md which quotes it.",
+    "  3. e2e/conformance.spec.ts, which imports it and asserts against every",
+    "     enforced route in a real browser.",
+    "",
+    "A picture cannot do this. A mockup can be looked at but not checked, so what",
+    "it specifies drifts the moment someone writes code. Everything here is a",
+    "constraint a browser can measure.",
+    "",
+    "What this CANNOT do, stated plainly so nobody mistakes a green run for a",
+    "good design: it enforces compliance, not quality. A page can satisfy every",
+    "rule below and still be ugly, confusing, or the wrong layout for the task.",
+    "Taste comes from the token values and from someone choosing them well. This",
+    "keeps the result from being broken."
+  ],
+
+  "product": "bukay",
+  "version": 1,
+  "updated": "2026-12-02",
+
+  "mode": {
+    "value": "dark",
+    "$comment": [
+      "One mode. No light theme, no prefers-color-scheme switching.",
+      "design-system/ ships two LIGHT themes (theme-air, theme-paper) inherited",
+      "from the shared fleet. Bukay overrides them. A page whose body renders",
+      "light has failed, whatever it looks like."
+    ]
+  },
+
+  "routes": {
+    "enforced": [
+      { "path": "/", "name": "landing", "auth": false },
+      { "path": "/demo", "name": "tenant home", "auth": false },
+      { "path": "/demo/book", "name": "public booking", "auth": false }
+    ],
+    "exempt": [
+      {
+        "pattern": "app/(app)/*",
+        "reason": "frozen merchant dashboard — see docs/PRODUCT.md. 294 raw palette classes that will never be paid down, because no further work happens here."
+      },
+      {
+        "pattern": "/login",
+        "reason": "frozen with the dashboard. Known broken: its <h1> is text-white on a light body, contrast 1.00:1. Left as-is by decision, not by oversight."
+      }
+    ],
+    "$comment": [
+      "Enforced routes are the ones a client or a stranger reaches. /demo/book is",
+      "the link the booking agent sends; it carries the product's whole first",
+      "impression.",
+      "",
+      "Exempt routes are NOT 'rules we gave up on'. They are frozen surfaces. If",
+      "the freeze lifts, move them into `enforced` and expect work."
+    ]
+  },
+
+  "rules": {
+    "explicitBackground": {
+      "value": true,
+      "$comment": "Every page sets its own background. A page that inherits one breaks the moment a parent changes, and renders on the browser's default white until then."
+    },
+    "minContrast": {
+      "value": 4.5,
+      "$comment": "WCAG AA for body text. Measured against the nearest ancestor that actually paints a background — or white, when nothing does, because that is what the person sees."
+    },
+    "minTouchTargetPx": {
+      "value": 44,
+      "$comment": "Anything tappable. The merchant is often standing with one hand free, and the client is on a phone in a hurry."
+    },
+    "noHorizontalOverflow": {
+      "value": true,
+      "$comment": "At 390px. Sideways scroll on a phone reads as broken."
+    },
+    "money": {
+      "currency": "NGN",
+      "symbol": "₦",
+      "decimals": 2,
+      "$comment": "One helper formats money, everywhere. Today /today shows ₦50.00 and /demo/book shows ₦50 — the same amount, two ways, on two screens of one product."
+    }
+  },
+
+  "viewport": {
+    "width": 390,
+    "height": 844,
+    "$comment": "Phone first. Most of these businesses are run from a phone, and most of their clients book from one."
+  },
+
+  "tokens": {
+    "$comment": [
+      "Names only — values live in design-system/tokens.css and the Tailwind",
+      "preset resolves them. Listing names here is what lets a reviewer ask",
+      "'which token is this?' and get an answer, and what the token guard in",
+      "__tests__/design-tokens.test.ts points people at.",
+      "",
+      "Never use raw Tailwind palette classes (slate-*, gray-*, zinc-*,",
+      "neutral-*, bare white/black) in app/."
+    ],
+    "surface": ["bg-canvas", "bg-surface", "bg-panel"],
+    "text": ["text-ink", "text-muted"],
+    "border": ["border-default", "border-row"],
+    "accent": ["bg-accent", "text-accent", "text-accent-contrast", "border-accent-line"],
+    "status": ["pos", "neg", "warn", "info"],
+    "shape": ["rounded-card", "rounded-btn", "rounded-input"],
+    "type": ["text-ds-xs", "text-ds-sm", "text-ds-base", "text-ds-kpi"]
+  },
+
+  "journeys": {
+    "$comment": [
+      "What the product must let a person DO, as opposed to what a screen must",
+      "contain. These are the acceptance criteria worth writing.",
+      "",
+      "A feature-level criterion — '[AC-2] every merchant page is exactly as wide",
+      "as a 390px viewport' — passed on a page nobody could read, because width",
+      "was all it asserted. It was true and useless. Journey criteria fail when a",
+      "person would call the product broken, which is the only failure that",
+      "matters."
+    ],
+    "client-books": {
+      "actor": "client",
+      "statement": "a stranger with a booking link picks a service and a time and reaches a held booking",
+      "maxTaps": 6,
+      "entry": "/demo/book"
+    },
+    "stranger-understands": {
+      "actor": "stranger",
+      "statement": "someone who lands on / can tell what Bukay is and reach a booking",
+      "maxTaps": 3,
+      "entry": "/"
+    }
+  }
+}

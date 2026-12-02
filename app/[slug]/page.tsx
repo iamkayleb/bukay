@@ -72,7 +72,7 @@ export default async function PublicTenantPage({ params }: PageProps) {
         </p>
         <a
           href="#book"
-          className="inline-flex w-fit items-center justify-center rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
+          className="inline-flex min-h-[44px] w-fit items-center justify-center rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
         >
           Book now
         </a>
@@ -136,7 +136,7 @@ export default async function PublicTenantPage({ params }: PageProps) {
         )}
       </section>
 
-      <footer className="border-t border-slate-800 pt-6 text-sm text-slate-500">
+      <footer className="border-t border-slate-800 pt-6 text-sm text-muted">
         Powered by Bukay · /{tenant.slug}
       </footer>
     </main>

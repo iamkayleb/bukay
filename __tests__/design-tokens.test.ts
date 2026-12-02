@@ -37,9 +37,9 @@ const RAW_PALETTE =
 const BUDGET: Record<string, number> = {
   "app/(app)": 294, // frozen dashboard -- permanent
   "app/login": 17, // frozen dashboard -- permanent
-  "app/[slug]": 110, // public booking page -- the agent's link; convert this
+  "app/[slug]": 109, // public booking page -- the agent's link; convert this
   "app/page.tsx": 7, // Next.js scaffold -- replace this
-  "app/globals.css": 3, // the light/dark collision lives here; convert this
+  "app/globals.css": 0, // converted -- the theme is set from tokens here now
 };
 
 function filesUnder(target: string): string[] {
@@ -62,11 +62,26 @@ function filesUnder(target: string): string[] {
   return out;
 }
 
+/**
+ * Strip block comments before matching.
+ *
+ * Without this the guard fires on prose. `app/globals.css` explains the
+ * light/dark collision by naming the class that caused it, and that mention
+ * counted as a usage. A rule that punishes documenting the rule teaches people
+ * to write worse comments.
+ *
+ * Block comments only. Stripping `//` to end-of-line would eat the rest of any
+ * line holding a URL, since `"https://..."` is not a comment.
+ */
+function stripBlockComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
 function countViolations(target: string): { total: number; byFile: Map<string, number> } {
   const byFile = new Map<string, number>();
   let total = 0;
   for (const file of filesUnder(target)) {
-    const matches = readFileSync(file, "utf8").match(RAW_PALETTE);
+    const matches = stripBlockComments(readFileSync(file, "utf8")).match(RAW_PALETTE);
     if (!matches?.length) continue;
     byFile.set(path.relative(process.cwd(), file), matches.length);
     total += matches.length;

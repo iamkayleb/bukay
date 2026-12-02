@@ -41,3 +41,28 @@
   --warn: #fbbf24; /* amber-400   */
   --info: #38bdf8; /* sky-400     */
 }
+
+/* ---------------------------------------------------------------------------
+   Paint with them.
+
+   The block above only *defines* the tokens. Nothing applied them to the page,
+   so `<body class="theme-air">` carried a dark palette and rendered on the
+   browser's default white. Screens inside app/(app) looked right only because
+   each sets its own dark background; every public route -- the landing page,
+   login, and the booking link the agent sends -- rendered dark text and dark
+   cards on white. `/login` put its `text-white` <h1> on white at 1.00:1: in the
+   accessibility tree, invisible on screen.
+
+   Setting it here rather than on a layout means a new route cannot forget it.
+   `color-scheme` makes the browser's own chrome -- scrollbars, form controls,
+   autofill -- match, which otherwise stays light and gives the page away.
+   --------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+}
