@@ -192,6 +192,16 @@ is the shortest path to the thesis in this repository.
 
 ## Design foundation
 
+> The machine-readable form of this section is **`design-system/spec.json`**.
+> `e2e/conformance.spec.ts` imports that file and enforces it in a real browser
+> against every route it lists, reporting as `[AC-DESIGN]` criteria the verifier
+> already reads. One source, two readers: change the spec and both the prose and
+> the check follow. Never state a design rule only here -- a rule with no check
+> that can fail is advice.
+>
+> It enforces compliance, not quality. A page can satisfy every rule and still be
+> ugly or be the wrong layout. A green run means "not broken", never "good".
+
 **The app is dark. One mode. No light theme, no system-preference switching.**
 
 The inherited design system in `design-system/` ships two *light* themes
@@ -242,3 +252,8 @@ Journey-level criteria catch what feature-level ones structurally cannot:
 
 If a criterion can pass while a person using the product would call it broken,
 it is the wrong criterion.
+
+The mechanical half of this -- contrast, tap targets, backgrounds, overflow --
+is already enforced for every route in `design-system/spec.json`, so an issue
+does not need to restate it. Write criteria for what the issue is actually
+about, and add a route to the spec rather than re-describing style in prose.

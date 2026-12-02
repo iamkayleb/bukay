@@ -421,7 +421,10 @@ export default async function PublicBookPage({ params, searchParams = {} }: Page
       ) : null}
 
       <footer className="border-t border-slate-800 pt-6 text-sm text-slate-500">
-        <a href={`/${slug}`} className="text-slate-400 hover:text-slate-200">
+        <a
+          href={`/${slug}`}
+          className="inline-flex min-h-[44px] items-center text-slate-400 hover:text-slate-200"
+        >
           ← {tenant.name}
         </a>
       </footer>
