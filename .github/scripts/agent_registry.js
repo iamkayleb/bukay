@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ALLOWED_CAPACITY_WINDOWS = new Set(['5h', 'weekly', 'daily']);
+const ALLOWED_CODEX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 function stripTrailingComment(rawLine) {
   const line = String(rawLine ?? '');
@@ -238,6 +239,14 @@ function validateExecutionProfile(profileId, profile, registry, options = {}) {
       throw new Error(`Execution profile ${profileId} missing required field: ${field}`);
     }
   }
+  if (agent === 'codex' && profile.lifecycle === 'active') {
+    const effort = String(profile.reasoning_effort || '').trim();
+    if (!ALLOWED_CODEX_REASONING_EFFORTS.has(effort)) {
+      throw new Error(
+        `Execution profile ${profileId} reasoning_effort must be one of: ${Array.from(ALLOWED_CODEX_REASONING_EFFORTS).join(', ')}`,
+      );
+    }
+  }
   if (options.knownModelIds) {
     for (const field of ['model', 'fallback_model']) {
       const modelId = String(profile[field] || '').trim();
@@ -304,15 +313,15 @@ function resolveAgentRoutingFromLabels(labels, options = {}) {
   if (explicitRequested.length > 1) {
     throw new Error(`Multiple agent labels present: ${explicitRequested.join(', ')}`);
   }
-  if (hasAuto && explicitRequested.length > 0) {
-    throw new Error(`Multiple agent labels present: auto, ${explicitRequested[0]}`);
-  }
-
   let mode = 'default';
   let agentKey = registry.default_agent;
   let requested = null;
 
-  if (explicitRequested.length === 1) {
+  if (hasAuto && explicitRequested.length === 1) {
+    mode = 'auto';
+    agentKey = explicitRequested[0];
+    requested = 'auto';
+  } else if (explicitRequested.length === 1) {
     mode = 'explicit';
     agentKey = explicitRequested[0];
     requested = agentKey;

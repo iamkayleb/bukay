@@ -3,14 +3,154 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { rateLimitExpired } = require('./rate_limit_receipt');
+const { execFile } = require('child_process');
+const { extractIssueNumberFromPull } = require('./source_context');
 
-const { parseScopeTasksAcceptanceSections } = require('./issue_scope_parser');
+// Use the same extractor for the stop decision and the pre-agent runner. A
+// missing interpreter/extractor is an error, never evidence of zero gates.
+async function extractAcceptanceCommands(markdown) {
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py'), '--extract',
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Acceptance gate extraction failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Acceptance gate extraction failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  return JSON.parse(stdout);
+}
+
+// Different authored gates can normalize to the same command in one criterion.
+// Older saved results omit original_command; explicit null identifies an unnormalized gate.
+function findGateResult(results, command) {
+  return results.find(result =>
+    result.command === command.command && result.criterion === command.criterion
+    && (result.original_command === undefined
+      || result.original_command === (command.original_command ?? null)));
+}
+
+async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  // Deliberately bypass the API cache: edits must affect this verify round.
+  const markdown = issueSnapshot ?? (issueNumber
+    ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
+    : pr.body || '');
+  const commands = await extractAcceptanceCommands(markdown);
+  const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
+  const sections = parseScopeTasksAcceptanceSections(authored);
+  const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
+    tasks: (sections.tasks || '').trim(), acceptance: (sections.acceptance || '').trim(), commands,
+  })).digest('hex');
+  const previous = state?.deterministic_gates;
+  const current = previous?.head_sha === pr.head.sha && previous?.source_hash === sourceHash;
+  const results = current && Array.isArray(previous.results) ? previous.results : [];
+  const passed = commands.filter(command => findGateResult(results, command)?.exit_code === 0).length;
+  return {
+    markdown, commands, head_sha: pr.head.sha, source_hash: sourceHash,
+    results, passed, total: commands.length, complete: passed === commands.length,
+  };
+}
+
+function deterministicGatePrompt(gates) {
+  if (!gates) return '';
+  const failures = gates.commands.filter(command => findGateResult(gates.results, command)?.exit_code !== 0);
+  const details = failures.map(command => {
+    const result = findGateResult(gates.results, command);
+    return `${command.command} (exit ${result?.exit_code ?? 'not run on this head/criteria'})\n${result?.output || ''}`;
+  });
+  return [
+    `Deterministic gates: ${gates.passed}/${gates.total} passed`, ...details,
+    'Current source acceptance criteria (only passing deterministic gates may be checked):',
+    parseScopeTasksAcceptanceSections(gates.markdown).acceptance || '',
+  ].join('\n\n');
+}
+
+// A gate belongs to the acceptance checkbox with its own criterion number (the k-th checkbox is
+// criterion k, the numbering acceptance_gate.py extracts), and the checkbox must name the gate's
+// authored or normalized command as a whole token (inside backticks, or bounded by whitespace /
+// line ends). Text alone attached a pinned gate to a bare criterion with the same normalized
+// command, so a failing pinned gate unchecked a passing criterion
+// (stranske/learning-management-system#829 review, Workflows#4686).
+function textNamesCommand(text, command) {
+  if (!command) return false;
+  const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[\\s\`])${escaped}(?=$|[\\s\`])`, 'm').test(text);
+}
+
+function criterionNamesGate(criterion, criterionIndex, command) {
+  return command.criterion === criterionIndex
+    && (textNamesCommand(criterion, command.original_command) || textNamesCommand(criterion, command.command));
+}
+
+function renderDeterministicGates(body, gates) {
+  const passed = gates.commands.filter(command => findGateResult(gates.results, command)?.exit_code === 0).length;
+  const line = `Deterministic gates: ${passed}/${gates.commands.length} passed`;
+  const details = gates.commands.map(command => {
+    const result = findGateResult(gates.results, command);
+    return `Criterion ${command.criterion + 1}: ${result?.exit_code === 0 ? 'PASS' : 'FAIL'} — \`${command.command}\` (exit ${result?.exit_code ?? 'missing'})`;
+  });
+  const report = [line, ...details].join('\n');
+  body = body.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '').trimEnd();
+  // Only a passing result can leave a named acceptance checkbox checked.
+  // Preserve manual-only criteria and never auto-check them from test output.
+  let inAcceptance = false;
+  let acceptanceLevel = 0;
+  let checkboxIndex = -1;
+  const lines = body.split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const heading = lines[index].match(/^(#{1,6})\s+(.+)/);
+    if (heading) {
+      if (/^Acceptance criteria\s*$/i.test(heading[2])) {
+        inAcceptance = true;
+        acceptanceLevel = heading[1].length;
+        checkboxIndex = -1;
+      } else if (heading[1].length <= acceptanceLevel) inAcceptance = false;
+    }
+    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(lines[index])) continue;
+    checkboxIndex++;
+    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(lines[index])) continue;
+    let end = index + 1;
+    while (end < lines.length && !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]|^#{1,6}\s/.test(lines[end])) end++;
+    const criterion = lines.slice(index, end).join('\n');
+    const matched = gates.commands.filter(command => criterionNamesGate(criterion, checkboxIndex, command));
+    if (matched.some(command => findGateResult(gates.results, command)?.exit_code !== 0)) {
+      lines[index] = lines[index].replace(/\[[xX]\]/, '[ ]');
+    }
+  }
+  body = lines.join('\n');
+  const end = '<!-- auto-status-summary:end -->';
+  if (body.includes(end)) return body.replace(end, `${report}\n\n${end}`);
+  return `${body}\n\n${report}\n`;
+}
+
+const {
+  parseScopeTasksAcceptanceSections,
+  visibleChecklistContent,
+  stripPrTemplateControls,
+  stripAutoGeneratedReleaseNotes,
+} = require('./issue_scope_parser');
 const { getGithubApiCache } = require('./github-api-cache-client');
 const {
   loadKeepaliveState,
-  formatStateComment,
+  formatStateComment: encodeStateComment,
   upsertStateCommentBody,
 } = require('./keepalive_state');
+
+function formatStateComment(state) {
+  // Captured test output can contain HTML comment delimiters. Escape embedded
+  // closers in the JSON so they cannot truncate the persisted state comment.
+  const encoded = encodeStateComment(state);
+  const end = encoded.lastIndexOf(' -->');
+  return encoded.slice(0, end).replace(/-->/g, '--\\u003e') + encoded.slice(end);
+}
 const { resolvePromptMode } = require('./keepalive_prompt_routing');
 const { classifyError, ERROR_CATEGORIES } = require('./error_classifier');
 const { formatFailureComment } = require('./failure_comment_formatter');
@@ -18,6 +158,13 @@ const { detectConflicts } = require('./conflict_detector');
 const { parseTimeoutConfig } = require('./timeout_config');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper');
 const { verifyAuthorityChallengeClaim } = require('./keepalive_challenge_due');
+const {
+  beginChallenge,
+  confirmChallenge,
+  reopenUnconfirmedChallenge,
+  authorityAttemptOwnsRecoveryReceipt,
+  requester,
+} = require('./keepalive_authority_state');
 
 // Token load balancer for rate limit management
 let tokenLoadBalancer = null;
@@ -30,6 +177,95 @@ try {
 const ATTEMPT_HISTORY_LIMIT = 20;
 const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
+
+/** Classify captured provider output, independently of GitHub API quota deferral. */
+function classifyCompletion(output, exitCode, producedWork = false) {
+  if (producedWork === true) return 'progressed';
+  const text = String(output || '');
+  // Retry timing alone also occurs on connection and service failures; require
+  // an explicit quota or HTTP 429 signal before rotating away from a provider.
+  if (Number(exitCode) === 429 ||
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|you['’]ve\s+hit\s+your\s+usage\s+limits?|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+exceeded|insufficient_quota)\b/i.test(text)) {
+    return 'rate_limited';
+  }
+  if (exitCode !== undefined && exitCode !== null && exitCode !== '' && Number(exitCode) !== 0) {
+    return 'failed';
+  }
+  // The writer reconciles this success with measured branch/checklist progress.
+  return text.trim() ? 'progressed' : 'no_progress';
+}
+
+/** Read the latest terminal record bound to its authoritative runner reservation. */
+async function loadLatestCompletion({ github, context, prNumber }) {
+  if (!github.paginate || !github.rest?.issues?.listComments) return null;
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...context.repo, issue_number: prNumber, per_page: 100,
+  });
+  const trustedAuthors = new Set([
+    'chatgpt-codex-connector', 'chatgpt-codex-connector[bot]', 'github-actions[bot]',
+    'stranske', 'stranske-automation-bot',
+  ]);
+  const reservations = new Map();
+  const receipts = new Map();
+  const legacy = new Map();
+  for (const comment of [...comments].sort((a, b) => Number(b.id) - Number(a.id))) {
+    const author = String(comment.user?.login || '').toLowerCase();
+    if (!trustedAuthors.has(author) &&
+        !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment.author_association)) continue;
+    const marker = /<!--\s*runner-(reservation|completion|dispatch):([a-z0-9_-]+):(\d+):v1\s+(.*?)\s*-->/s
+      .exec(comment.body || '');
+    if (!marker || Number(marker[3]) !== prNumber) continue;
+    const [, kind, provider, , encoded] = marker;
+    const newestReservation = kind === 'reservation' && !reservations.has(provider);
+    // A corrupt newest reservation still supersedes older evidence, just as in
+    // runner_lib. Never fall back to an older completed attempt in that case.
+    if (newestReservation) reservations.set(provider, {});
+    let payload;
+    try {
+      payload = JSON.parse(encoded.startsWith('base64:')
+        ? Buffer.from(encoded.slice(7), 'base64').toString('utf8') : encoded);
+    } catch { continue; }
+    if (payload?.provider !== provider) continue;
+    if (kind === 'reservation') {
+      if (newestReservation) reservations.set(provider, payload);
+    } else if (kind === 'dispatch') {
+      if (!legacy.has(provider)) legacy.set(provider, payload);
+    } else if (payload.schema === 'runner-completion-receipt/v1' &&
+        payload.record?.reservation_id === payload.reservation_id &&
+        payload.record?.provider === provider && payload.record?.pr_number === prNumber) {
+      const key = `${provider}:${payload.reservation_id}`;
+      if (!receipts.has(key)) receipts.set(key, payload.record);
+    }
+  }
+  const records = [];
+  let newestPendingAt = 0;
+  for (const provider of new Set([...reservations.keys(), ...legacy.keys()])) {
+    const reservation = reservations.get(provider) || legacy.get(provider);
+    if (reservation.pr_number !== prNumber) continue;
+    const record = receipts.get(`${provider}:${reservation.reservation_id}`) || reservation;
+    if (record.status === 'pending') {
+      newestPendingAt = Math.max(newestPendingAt, Date.parse(record.started_at) || 0);
+    }
+    if (['completed', 'error'].includes(record.status) && Number.isFinite(Date.parse(record.completed_at))) {
+      records.push(record);
+    }
+  }
+  const latest = records.sort((a, b) => Date.parse(b.completed_at) - Date.parse(a.completed_at))[0];
+  // An in-flight newer reservation must not expose an older provider's success
+  // as fresh cleanup evidence, or replay an old rate-limit decision.
+  if (!latest || Date.parse(latest.completed_at) < newestPendingAt) return null;
+  const progressedAt = Math.max(0, ...records.filter(r => r.completion?.reason === 'progressed')
+    .map(r => Date.parse(r.completed_at)));
+  const { isAgentInstallFailure } = require('./agent_delegation_policy.js');
+  return {
+    ...latest,
+    install_failure_receipts: records.filter(isAgentInstallFailure),
+    successful_completion_receipts: records.filter(r => r.status === 'completed' &&
+      (r.completion?.reason === 'progressed' || r.result?.success === true)),
+    rate_limit_receipts: records.filter(r =>
+      r.completion?.reason === 'rate_limited' && Date.parse(r.completed_at) > progressedAt),
+  };
+}
 
 const TIMEOUT_VARIABLE_NAMES = [
   'WORKFLOW_TIMEOUT_DEFAULT',
@@ -1471,6 +1707,41 @@ function isActionableChecklistItemText(text) {
   return !isStatusMetricChecklistItem(text) && !isPlaceholderChecklistItem(text);
 }
 
+// The source-derived summary remains the canonical section parser input, but
+// visible checkboxes outside it must also reach both dispatch and live reporting.
+function parseKeepaliveChecklistSections(body) {
+  body = stripPrTemplateControls(stripAutoGeneratedReleaseNotes(body));
+  const sections = normaliseChecklistSections(parseScopeTasksAcceptanceSections(body));
+  for (const key of ['tasks', 'acceptance']) {
+    sections[key] = visibleChecklistContent(sections[key]);
+  }
+  const outside = String(body || '').replace(
+    /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
+  );
+  const itemKey = (item) => `${item.checked}:${normaliseTaskKey(item.text)}`;
+  const represented = outside === String(body || '')
+    ? new Set(extractChecklistItems([sections.tasks, sections.acceptance].join('\n')).map(itemKey))
+    : new Set();
+  const additional = [];
+  let capturing = false;
+  for (const line of visibleChecklistContent(outside).split('\n')) {
+    const item = extractChecklistItems(line)[0];
+    if (item) {
+      capturing = isActionableChecklistItemText(item.text) && !represented.has(itemKey(item));
+      if (capturing) additional.push(line);
+    } else if (capturing && /^\s+\S/.test(line)) {
+      additional.push(line);
+    } else {
+      capturing = false;
+    }
+  }
+  if (additional.length) {
+    sections.tasks = [sections.tasks, '### Additional PR tasks', additional.join('\n')]
+      .filter(Boolean).join('\n\n');
+  }
+  return sections;
+}
+
 function toActionableChecklistCounts(markdown) {
   const actionable = extractChecklistItems(markdown).filter((item) => isActionableChecklistItemText(item.text));
   const checked = actionable.filter((item) => item.checked).length;
@@ -1479,6 +1750,30 @@ function toActionableChecklistCounts(markdown) {
     total,
     checked,
     unchecked: Math.max(0, total - checked),
+  };
+}
+
+function buildTaskProgressSnapshot(body) {
+  const sections = parseKeepaliveChecklistSections(body);
+  const identities = [];
+  let completed = 0;
+  for (const [section, markdown] of [
+    ['tasks', sections.tasks || ''],
+    ['acceptance', sections.acceptance || ''],
+  ]) {
+    const actionable = extractChecklistItems(markdown)
+      .filter((item) => isActionableChecklistItemText(item.text));
+    for (const item of actionable) {
+      identities.push(`${section}:${normaliseTaskKey(item.text)}`);
+      if (item.checked) completed += 1;
+    }
+  }
+  identities.sort();
+  return {
+    schema: 1,
+    total: identities.length,
+    completed,
+    fingerprint: crypto.createHash('sha256').update(JSON.stringify(identities)).digest('hex'),
   };
 }
 
@@ -2446,7 +2741,7 @@ async function checkRateLimitStatus({ github: rawGithub, core, minRequired = 50 
   return result;
 }
 
-async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload: overridePayload, overridePrNumber, forceRetry }) {
+async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload: overridePayload, overridePrNumber, forceRetry, deterministicGatesEnabled = false }) {
   // Wrap github client with rate-limit-aware retry for all API calls
   let github;
   try {
@@ -2578,6 +2873,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     let agentRoutingMode = 'default';
     let delegationReason = '';
     let delegationShouldSwitch = false;
+    let delegationSource = '';
+    let policyVersion = '';
     if (hasAgentLabel) {
       try {
         const { resolveAgentRoutingFromLabels } = require('./agent_registry.js');
@@ -2608,7 +2905,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
     const hasHighPrivilege = labels.includes('agent-high-privilege');
-    const keepaliveEnabled = config.keepalive_enabled && hasAgentLabel;
+    let keepaliveEnabled = config.keepalive_enabled && hasAgentLabel;
 
     // Operator stop-controls (#2267). The canonical event-driven loop must enforce the
     // documented pause / human-block guardrails itself — previously they lived only on
@@ -2624,11 +2921,12 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const runCapZero = labels.includes('agents:max-runs:0');
 
     const sections = parseScopeTasksAcceptanceSections(pr.body || '');
-    const normalisedSections = normaliseChecklistSections(sections);
+    const normalisedSections = parseKeepaliveChecklistSections(pr.body || '');
     const combinedChecklist = [normalisedSections?.tasks, normalisedSections?.acceptance]
       .filter(Boolean)
       .join('\n');
     const checkboxCounts = toActionableChecklistCounts(combinedChecklist);
+    const taskProgressSnapshot = buildTaskProgressSnapshot(pr.body || '');
     const tasksPresent = checkboxCounts.total > 0;
     const tasksRemaining = checkboxCounts.unchecked > 0;
 
@@ -2674,11 +2972,63 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       trace: config.trace,
     });
     const state = stateResult.state || {};
+    let completion = null;
+    try {
+      completion = await loadLatestCompletion({ github, context, prNumber });
+      const completionReason = completion?.completion?.reason;
+      const backoffs = completion?.rate_limit_receipts || [];
+      const expired = backoffs.filter(record => rateLimitExpired(record));
+      const active = backoffs.filter(record => !rateLimitExpired(record));
+      const drained = completionReason === 'progressed' ||
+        (expired.length > 0 && active.length === 0);
+      const clearTried = labels.filter(label => label.startsWith('agents:tried-') &&
+        (completionReason === 'progressed' || expired.some(record =>
+          label === `agents:tried-${record.provider}`)));
+      for (const label of clearTried) {
+        try {
+          await github.rest.issues.removeLabel({
+            ...context.repo, issue_number: prNumber, name: label,
+          });
+          labels.splice(labels.indexOf(label), 1);
+        } catch (error) {
+          // A missing tried-* label must not abort rate-limit label reconciliation.
+          if (error?.status !== 404) throw error;
+        }
+      }
+      for (const record of expired) {
+        core?.info?.(`rate_limited receipt expired; ${record.provider} eligible`);
+      }
+      if (completionReason === 'rate_limited' && !drained && !labels.includes('agent:rate-limited')) {
+        await github.rest.issues.addLabels({
+          ...context.repo, issue_number: prNumber, labels: ['agent:rate-limited'],
+        });
+      } else if (drained && active.length === 0 && labels.includes('agent:rate-limited')) {
+        try {
+          await github.rest.issues.removeLabel({
+            ...context.repo, issue_number: prNumber, name: 'agent:rate-limited',
+          });
+        } catch (error) {
+          // A missing rate-limited marker must not abort receipt reconciliation.
+          if (error?.status !== 404) throw error;
+        }
+      }
+    } catch (error) {
+      core?.warning?.(`Could not reconcile provider completion: ${error.message}`);
+    }
+    // Only callers with the pre-agent execution step may enable this contract.
+    // Consumer event hubs activate it when their corresponding runner is shipped.
+    const deterministicGates = deterministicGatesEnabled && allTasksDone && tasksPresent
+      ? await acceptanceGatePlan({ github, context, pr, state }) : null;
 
-    // agent:auto delegation — resolve actual agent via policy after state is available
-    if (agentRoutingMode === 'auto') {
+    // Sweep and event wakeups share startup recovery and agent:auto delegation.
+    const { recentInstallFailures } = require('./agent_delegation_policy.js');
+    const installFailures = recentInstallFailures(completion);
+    let recoveringInstallFailure = installFailures.has(agentType) ||
+      (agentRoutingMode === 'auto' && installFailures.has(state.current_agent));
+    if (agentRoutingMode === 'auto' || recoveringInstallFailure) {
       try {
-        const { decideNextAgent } = require('./agent_delegation_policy.js');
+        const { decideNextAgent, fetchRouteWeights, resolveRoundKind, DEFAULT_ROUTE_WEIGHTS_URL } =
+          require('./agent_delegation_policy.js');
         const { loadAgentRegistry } = require('./agent_registry.js');
         const registry = loadAgentRegistry();
         // Build secrets availability from env vars set by the workflow
@@ -2686,25 +3036,113 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         if (process.env.HAS_CODEX_AUTH === 'true') secrets.CODEX_AUTH_JSON = true;
         if (process.env.HAS_CLAUDE_AUTH === 'true') secrets.CLAUDE_AUTH_JSON = true;
         if (process.env.HAS_CLAUDE_OAUTH === 'true') secrets.CLAUDE_CODE_OAUTH_TOKEN = true;
+        if (process.env.HAS_CURSOR_AUTH === 'true') secrets.CURSOR_API_KEY = true;
+        if (process.env.HAS_MUSE_AUTH === 'true') secrets.META_API_KEY = true;
+        if (process.env.HAS_GEMINI_AUTH === 'true') secrets.GEMINI_OAUTH_CREDS = true;
+        const workflowPath = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups'
+          ? '.github/workflows/agents-81-gate-followups.yml'
+          : '.github/workflows/agents-keepalive-loop.yml';
+        const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, 'utf8') : '';
+        const runnableAgents = Object.keys(registry.agents || {}).filter((key) => (
+          new RegExp(`^  run-${key}:`, 'm').test(workflowText)
+        ));
+        const routeWeightsUrl = process.env.ROUTE_WEIGHTS_URL || DEFAULT_ROUTE_WEIGHTS_URL;
+        const routeWeights = await fetchRouteWeights({ url: routeWeightsUrl });
+        const roundKind = resolveRoundKind({ labels, state });
         const decision = decideNextAgent({
-          state,
+          // Include PR identity so empty/legacy keepalive state still seeds
+          // exploration from the live PR rather than the degenerate seed 0.
+          state: { ...state, pr_number: prNumber },
+          completion,
           labels: labels.map(String),
           secrets,
           registry,
+          runnableAgents,
+          routeWeights,
+          roundKind,
           core,
         });
+        recoveringInstallFailure ||= installFailures.has(decision.previousAgent);
         if (decision.agent) {
+          if (decision.shouldSwitch && !pausedByLabel && !humanBlocked && !runCapZero && keepaliveEnabled) {
+            agentRoutingMode = 'auto';
+            await github.rest.issues.addLabels({
+              ...context.repo, issue_number: prNumber,
+              labels: ['agent:auto', `agents:tried-${decision.previousAgent}`],
+            });
+            // Preserve one concrete route label alongside agent:auto. Always apply
+            // the new agent even when the previous label is already absent: nesting
+            // the add behind a previous-label match left agent:auto-only PRs without
+            // a concrete route after a rate-limit switch from the completion provider.
+            if (decision.previousAgent) {
+              try {
+                await github.rest.issues.removeLabel({
+                  ...context.repo, issue_number: prNumber,
+                  name: `agent:${decision.previousAgent}`,
+                });
+              } catch (error) {
+                // A missing previous-agent label must not abort the same-evaluate
+                // switch: otherwise rate_limited catch clears the decided agent.
+                if (error?.status !== 404) throw error;
+              }
+            }
+            await github.rest.issues.addLabels({
+              ...context.repo, issue_number: prNumber, labels: [`agent:${decision.agent}`],
+            });
+          }
           agentType = decision.agent;
           delegationReason = decision.reason;
           delegationShouldSwitch = Boolean(decision.shouldSwitch);
-          core?.info?.(`Delegation policy: ${decision.agent} (${decision.reason}, switch=${decision.shouldSwitch})`);
+          delegationSource = decision.delegationSource || 'static';
+          policyVersion = decision.policy_version || '';
+          core?.info?.(
+            `Delegation policy: ${decision.agent} (${decision.reason}, ` +
+            `switch=${decision.shouldSwitch}, source=${delegationSource})`
+          );
+          if (policyVersion) {
+            core?.info?.(`Route-weights policy version: ${policyVersion}`);
+          }
         } else {
           core?.warning?.(`Delegation policy returned no agent: ${decision.reason}`);
+          if (['multiple-agent-labels', 'rate-limited-no-alternatives', 'install-failed-no-alternatives'].includes(decision.reason)) {
+            agentType = '';
+            hasAgentLabel = false;
+            keepaliveEnabled = false;
+            delegationReason = decision.reason;
+            delegationShouldSwitch = false;
+            delegationSource = decision.delegationSource || 'static';
+            policyVersion = '';
+          }
         }
       } catch (err) {
         core?.warning?.(`Delegation policy failed, keeping ${agentType}: ${err.message}`);
+        if (completion?.completion?.reason === 'rate_limited' || recoveringInstallFailure) {
+          // Never turn a policy or label-write error into a retry of the provider
+          // whose authoritative completion reported a quota or startup failure.
+          delegationReason = recoveringInstallFailure
+            ? 'install-failed-delegation-failed' : 'rate-limited-delegation-failed';
+          agentType = '';
+          hasAgentLabel = false;
+          keepaliveEnabled = false;
+          delegationShouldSwitch = false;
+        }
       }
     }
+
+    const configuredAgent = _agentRegistry.agents?.[agentType];
+    const workflowPath = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups'
+      ? '.github/workflows/agents-81-gate-followups.yml'
+      : '.github/workflows/agents-keepalive-loop.yml';
+    const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, 'utf8') : '';
+    const workflowDeclaresRunner = new RegExp(`^  run-${agentType}:`, 'm').test(workflowText);
+    const runnerUnavailable = Boolean(
+      configuredAgent && (
+        configuredAgent.enabled === false ||
+        !configuredAgent.runner_workflow ||
+        configuredAgent.capabilities?.pr_keepalive !== true ||
+        !workflowDeclaresRunner
+      ),
+    );
 
     // Prefer state iteration unless config explicitly sets it (0 from config is default, not explicit)
     const configHasExplicitIteration = config.iteration > 0;
@@ -2813,7 +3251,10 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
-    const taskAppendix = buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body });
+    const taskAppendix = [
+      deterministicGatePrompt(deterministicGates),
+      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+    ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
     let conflictResult = { hasConflict: false };
@@ -2847,9 +3288,25 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const hasDefinitiveConflict = conflictResult.hasConflict &&
       conflictResult.primarySource === 'github-api';
 
-    // Operator stop-controls (#2267) take precedence over every dispatch decision so a
-    // paused or human-blocked PR never re-dispatches an agent, even on a green Gate.
-    if (pausedByLabel) {
+    // A merged or closed pull request is terminal. Nothing a further round
+    // produces can land on it, so dispatching an agent against one spends
+    // credit -- and an agent's budget -- on work that cannot be used.
+    //
+    // Checked on the pull request itself, not on the task counter: bukay
+    // #564 merged with its checklist reading 0/13, because completion was
+    // recorded in an agent-completion-checkpoint comment that never reached
+    // the body the counter reads (Workflows #120). A loop that waited for
+    // the counter to agree would keep that PR alive indefinitely.
+    if (pr?.merged === true || Boolean(pr?.merged_at)) {
+      action = 'stop';
+      reason = 'pull-request-merged';
+    } else if (pr?.state === 'closed') {
+      action = 'stop';
+      reason = 'pull-request-closed';
+    // Operator stop-controls (#2267) take precedence over every dispatch decision
+    // so a paused or human-blocked PR never re-dispatches an agent, even on a
+    // green Gate.
+    } else if (pausedByLabel) {
       action = 'skip';
       reason = 'paused';
     } else if (humanBlocked) {
@@ -2862,6 +3319,16 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (hasDefinitiveConflict && hasAgentLabel && keepaliveEnabled) {
       action = 'conflict';
       reason = `merge-conflict-${conflictResult.primarySource || 'detected'}`;
+    } else if (['rate-limited-no-alternatives', 'rate-limited-delegation-failed',
+      'install-failed-no-alternatives', 'install-failed-delegation-failed'].includes(delegationReason)) {
+      action = 'wait';
+      reason = delegationReason;
+    } else if (runnerUnavailable) {
+      action = 'skip';
+      reason = `no-runner-for-agent:${agentType}`;
+    } else if (delegationReason === 'multiple-agent-labels') {
+      action = 'wait';
+      reason = delegationReason;
     } else if (!hasAgentLabel) {
       action = 'wait';
       reason = 'missing-agent-label';
@@ -2955,6 +3422,9 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           reason = gateNormalized ? 'gate-not-success' : 'gate-pending';
         }
       }
+    } else if (deterministicGates && !deterministicGates.complete) {
+      action = 'run';
+      reason = 'verify-acceptance';
     } else if (allComplete) {
       if (needsVerification) {
         action = 'run';
@@ -3038,10 +3508,18 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const isVerificationReason = reason === 'verify-acceptance' || reason === 'fix-verification-gaps';
     let verifierAgentType = agentType;
     if (isVerificationReason) {
-      const AGENT_ALTERNATES = { codex: 'claude', claude: 'codex' };
-      verifierAgentType = normalise(config.verifier_agent) || AGENT_ALTERNATES[agentType] || agentType;
+      const independent = resolveIndependentVerifier({
+        agentType,
+        configuredVerifier: config.verifier_agent,
+        registry: _agentRegistry,
+        env: process.env,
+        workflowText,
+      });
+      verifierAgentType = independent.agent;
       if (verifierAgentType !== agentType && core) {
-        core.info(`Verification step: switching agent from ${agentType} to ${verifierAgentType} for independent verification`);
+        core.info(`Verification step: switching agent from ${agentType} to ${verifierAgentType} for independent verification (${independent.source})`);
+      } else if (verifierAgentType === agentType && core) {
+        core.warning(`Verification step runs on the implementing agent ${agentType}: no other keepalive-capable agent has credentials in this repository (${independent.source}).`);
       }
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
@@ -3089,13 +3567,17 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       maxIterations,
       failureThreshold,
       checkboxCounts,
+      taskProgressSnapshot,
       hasAgentLabel,
       hasHighPrivilege,
       agentType: resolvedAgentType,
       agentRoutingMode,
       delegationReason,
       delegationShouldSwitch,
+      delegationSource,
+      policyVersion,
       taskAppendix,
+      deterministicGates,
       keepaliveEnabled,
       stateCommentId: stateResult.commentId || 0,
       state,
@@ -3182,8 +3664,8 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     }
 
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
-    const action = normalise(inputs.action);
-    const reason = normalise(inputs.reason);
+    let action = normalise(inputs.action);
+    let reason = normalise(inputs.reason);
     const tasksTotalInput = inputs.tasksTotal ?? inputs.tasks_total;
     const tasksUncheckedInput = inputs.tasksUnchecked ?? inputs.tasks_unchecked;
     const keepaliveEnabledInput = inputs.keepaliveEnabled ?? inputs.keepalive_enabled;
@@ -3201,11 +3683,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       agentExecutionStartedInput === undefined || agentExecutionStartedInput === ''
         ? null
         : toBool(agentExecutionStartedInput, false);
+    const authorityOwnerAttempt = normalise(
+      inputs.authority_owner_attempt ?? inputs.authorityOwnerAttempt,
+    );
     const stateTrace = normalise(inputs.trace || inputs.keepalive_trace || '');
 
     // Delegation policy inputs (from evaluate step when agent:auto is active)
     const delegationReason = normalise(inputs.delegation_reason ?? inputs.delegationReason);
     const delegationShouldSwitch = toBool(inputs.delegation_should_switch ?? inputs.delegationShouldSwitch, false);
+    const delegationSource = normalise(inputs.delegation_source ?? inputs.delegationSource);
+    const policyVersion = normalise(inputs.policy_version ?? inputs.policyVersion);
     const agentRoutingMode = normalise(inputs.agent_routing_mode ?? inputs.agentRoutingMode);
 
     const {
@@ -3356,7 +3843,20 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     const previousFailure = previousState?.failure || {};
     const prBody = await fetchPrBody({ github, context, prNumber, core });
-    const focusSections = prBody ? normaliseChecklistSections(parseScopeTasksAcceptanceSections(prBody)) : {};
+    // Revalidate a stop immediately before publishing completion/merge routing.
+    // The evaluated head or live source issue can change before this job runs.
+    if (toBool(inputs.deterministic_gates_enabled, false) && action === 'stop' && reason === 'tasks-complete') {
+      const { data: livePr } = await github.rest.pulls.get({ ...context.repo, pull_number: prNumber });
+      const gates = await acceptanceGatePlan({ github, context, pr: livePr, state: previousState });
+      if (!gates.complete) {
+        action = 'wait';
+        reason = 'deterministic-gates-pending';
+        await github.rest.pulls.update({
+          ...context.repo, pull_number: prNumber, body: renderDeterministicGates(livePr.body || '', gates),
+        });
+      }
+    }
+    const focusSections = prBody ? parseKeepaliveChecklistSections(prBody) : {};
     const focusItems = extractChecklistItems(focusSections.tasks || focusSections.acceptance || '');
     const focusUnchecked = focusItems.filter((item) => !item.checked);
     const currentFocus = normaliseTaskText(previousState?.current_focus || '');
@@ -3380,6 +3880,30 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           `[summary] Re-counted actionable checkboxes from live PR body: ` +
           `total ${staleTotal}→${tasksTotal}, unchecked ${staleUnchecked}→${tasksUnchecked}`,
         );
+      }
+    }
+
+    // A reviewer can add work after evaluation but before this live re-count.
+    // Do not publish a stale success or add automerge while that work is visible.
+    if (action === 'stop' && reason === 'tasks-complete' && tasksUnchecked > 0) {
+      action = 'wait';
+      reason = 'tasks-changed';
+      core?.info?.('Visible tasks changed after evaluation; keepalive must re-evaluate.');
+    }
+
+    // The root merger selects by this label, so a previous completion must not
+    // authorize a merge after visible work reopens, regardless of current action.
+    if (prBody && tasksUnchecked > 0 && labels.some((label) => label.toLowerCase() === 'automerge')) {
+      try {
+        await github.rest.issues.removeLabel({
+          owner: context.repo.owner,
+          repo: context.repo.repo,
+          issue_number: prNumber,
+          name: 'automerge',
+        });
+        core?.info?.('Removed stale automerge authorization while visible tasks remain.');
+      } catch (error) {
+        if (error?.status !== 404) throw error;
       }
     }
 
@@ -3582,6 +4106,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       repository: `${context.repo.owner}/${context.repo.repo}`,
       prNumber,
       boundaryFingerprint: authorityChallengeFingerprint,
+      generation: authorityChallengeClaim.generation,
+      dueAt: authorityChallengeClaim.due_at,
+      expiresAt: authorityChallengeClaim.expires_at,
+      headSha: inputs.head_sha ?? inputs.headSha,
       nonce: authorityChallengeClaim.nonce,
       sweepRunId: authorityChallengeClaim.sweep_run_id,
       sweepRunAttempt: authorityChallengeClaim.sweep_run_attempt,
@@ -3590,7 +4118,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       previousAuthorityChallenge &&
       Boolean(authorityChallengeFingerprint) &&
       authorityChallengeClaimVerified &&
-      authorityChallengeFingerprint === previousAttention.boundary_fingerprint;
+      authorityChallengeFingerprint === previousAttention.boundary_fingerprint &&
+      authorityChallengeClaim.generation === previousAttention.generation &&
+      authorityChallengeClaim.due_at === previousAttention.challenge_due_at &&
+      authorityChallengeClaim.expires_at === previousAttention.expires_at &&
+      authorityChallengeClaim.head_sha === (inputs.head_sha ?? inputs.headSha);
     const authorityEvidence = buildAuthorityChallengeEvidence({
       agentSummary,
       summaryReason,
@@ -3600,18 +4132,30 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const escalationRequired =
       ((action === 'run' || action === 'fix') && runResult && runResult !== 'success' && errorCategory !== ERROR_CATEGORIES.transient) ||
       (action === 'stop' && !isSuccessStop && !isNeutralStop && errorCategory !== ERROR_CATEGORIES.transient);
-    const authorityChallengeConfirmed =
+    const authorityChallengeProjection =
       authorityChallengeProvenanceMatches &&
       escalationRequired &&
       errorCategory === ERROR_CATEGORIES.auth &&
+      agentExecutionStarted === true &&
       Boolean(authorityEvidence.fingerprint) &&
       authorityEvidence.actionable &&
       authorityEvidence.fingerprint === authorityChallengeFingerprint;
+    const pendingAuthorityClaim = authorityChallengeProjection ? {
+      generation: authorityChallengeClaim.generation,
+      boundary_fingerprint: authorityChallengeFingerprint,
+      due_at: authorityChallengeClaim.due_at,
+      expires_at: authorityChallengeClaim.expires_at,
+      head_sha: authorityChallengeClaim.head_sha,
+      nonce: authorityChallengeClaim.nonce,
+      sweep_run_id: authorityChallengeClaim.sweep_run_id,
+      sweep_run_attempt: authorityChallengeClaim.sweep_run_attempt,
+    } : null;
+    let authorityChallengeConfirmed = false;
     let escalationDisposition = selectEscalationDisposition({
       required: escalationRequired || stop,
       errorCategory,
       summaryReason,
-      authorityChallengeConfirmed,
+      authorityChallengeConfirmed: authorityChallengeProjection,
     });
     const recoveryLeaseReason = stop
       ? normalise(summaryReason).replace(/-repeat$/, '')
@@ -3824,6 +4368,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         `| Selected agent | ${agentDisplayName} |`,
         `| Reason | ${delegationReason} |`,
       );
+      if (delegationSource) {
+        summaryLines.push(`| Delegation source | ${delegationSource} |`);
+      }
+      if (policyVersion) {
+        summaryLines.push(`| Policy version | ${policyVersion} |`);
+      }
       if (delegationShouldSwitch) {
         const prevAgent = previousState?.current_agent || 'unknown';
         summaryLines.push(`| Switch | ${prevAgent} → ${agentType} |`);
@@ -3934,6 +4484,8 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         summaryLines.push(`| Suggested recovery | ${errorRecovery} |`);
       }
     }
+
+    summaryLines.push(`llm-ticked-tasks: ${Math.max(0, Math.floor(toNumber(inputs.llm_ticked_tasks, 0)))}`);
 
     // LLM analysis details - show which provider was used for task completion detection
     if (llmAnalysisRun && llmProvider) {
@@ -4076,28 +4628,6 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         '',
         '_To resume immediately: Wait for rate limit reset, or add additional API tokens._',
       );
-    } else if (stop) {
-      const challengeDue = escalationDisposition === 'challenge-due';
-      summaryLines.push(
-        '',
-        challengeDue
-          ? '### 🔎 Paused – Independent Authority Challenge Required'
-          : '### 🔁 Paused – Automation Recovery Required',
-        '',
-        challengeDue
-          ? 'The keepalive loop found a possible access boundary. Automation must verify it before asking a human.'
-          : 'The keepalive loop paused this execution strategy after repeated failures; ownership remains with automation.',
-        '',
-        '**To resume:**',
-        challengeDue
-          ? '1. Reproduce the access failure from current state and verify the exact unavailable permission or secret'
-          : '1. Route the failure to CI repair, retry/backoff, alternate-agent, review fallback, or issue decomposition',
-        '2. Record a concrete next action and responsible automation worker',
-        '3. Use `needs-human` only after an independent review proves a real authority boundary',
-        '4. Re-run Gate or apply the automation retry path',
-        '',
-        '_Or manually edit this comment to reset `failure: {}` in the state below._',
-      );
     }
 
     const focusTask = currentFocus || fallbackFocus;
@@ -4189,6 +4719,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       attempted_tasks: attemptedTasks,
       last_focus: focusTask || '',
       verification,
+      deterministic_gates: previousState?.deterministic_gates,
       keepalive_enabled: keepaliveEnabled,
       autofix_enabled: autofixEnabled,
       timeout: {
@@ -4293,6 +4824,9 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
       newState.current_agent = agentType;
       newState.delegation_reason = delegationReason || previousState?.delegation_reason || '';
+      newState.delegation_source = delegationSource || previousState?.delegation_source || '';
+      // Do not retain a prior exploration policy_version when this decision has none.
+      newState.policy_version = policyVersion || '';
       newState.effectiveness_history = effectivenessHistory;
 
       if (delegationShouldSwitch) {
@@ -4381,9 +4915,91 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       (previousAttention.owner === 'automation' &&
         ['automation-retry', 'challenge-due'].includes(previousAttention.disposition)) ||
       previousAttentionHasLegacyOwnership;
-    const challengeDueAt = escalationDisposition === 'challenge-due'
-      ? new Date().toISOString()
-      : null;
+    let challengeState = null;
+    const mayConsumeAuthorityLedger =
+      agentExecutionStarted === null || agentExecutionStarted === true;
+    if (shouldEscalate && escalationDisposition === 'challenge-due' && authorityEvidence.fingerprint) {
+      if (mayConsumeAuthorityLedger) {
+      try {
+        const repository = `${context.repo.owner}/${context.repo.repo}`;
+        const request = requester(github);
+        const repoInfo = await request('GET', `/repos/${repository}`);
+        const dueAt = new Date().toISOString();
+        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        challengeState = await beginChallenge({
+          request, repository, prNumber,
+          defaultBranch: repoInfo.default_branch,
+          fingerprint: authorityEvidence.fingerprint,
+          headSha: inputs.head_sha ?? inputs.headSha,
+          dueAt, expiresAt,
+          expectedGeneration: previousAuthorityChallenge ? previousAttention.generation || null : null,
+        });
+        if (challengeState.status !== 'available' || Date.parse(challengeState.expires_at) <= Date.now()) {
+          escalationDisposition = 'automation-retry';
+          challengeState = null;
+        }
+      } catch (error) {
+        core?.warning?.(`Authority generation unavailable: ${error.message}`);
+        escalationDisposition = 'automation-retry';
+      }
+      } else if (
+        previousAttention.disposition === 'challenge-due' &&
+        previousAttention.generation &&
+        previousAttention.boundary_fingerprint
+      ) {
+        try {
+          const repository = `${context.repo.owner}/${context.repo.repo}`;
+          const request = requester(github);
+          const claim = previousAttention.nonce && previousAttention.sweep_run_id &&
+            previousAttention.sweep_run_attempt
+            ? {
+                generation: previousAttention.generation,
+                boundary_fingerprint: previousAttention.boundary_fingerprint,
+                due_at: previousAttention.challenge_due_at,
+                expires_at: previousAttention.expires_at,
+                head_sha: inputs.head_sha ?? inputs.headSha,
+                nonce: previousAttention.nonce,
+                sweep_run_id: previousAttention.sweep_run_id,
+                sweep_run_attempt: previousAttention.sweep_run_attempt,
+              }
+            : null;
+          const recovery = await reopenUnconfirmedChallenge({
+            request,
+            repository,
+            prNumber,
+            claim,
+            ownerAttempt: authorityOwnerAttempt ||
+              `${repository.toLowerCase()}:${context.runId || process.env.GITHUB_RUN_ID || ''}:` +
+              `${context.runAttempt || process.env.GITHUB_RUN_ATTEMPT || ''}`,
+            provider: agentType,
+            headSha: inputs.head_sha ?? inputs.headSha,
+            // Presentation outputs cannot prove that an exact worker attempt did not start.
+            // Only the attempt-bound workflow reporter may reopen a consumed receipt.
+            workerEvidence: 'unknown',
+          });
+          if (recovery.status === 'reopened' && recovery.state) {
+            challengeState = {
+              status: 'available',
+              generation: recovery.state.generation,
+              due_at: recovery.state.due_at,
+              expires_at: recovery.state.expires_at,
+            };
+          } else {
+            escalationDisposition = 'automation-retry';
+          }
+        } catch (error) {
+          core?.warning?.(`Authority reopen after skipped execution unavailable: ${error.message}`);
+          escalationDisposition = 'automation-retry';
+        }
+      } else {
+        escalationDisposition = 'automation-retry';
+      }
+    }
+    if (escalationDisposition === 'challenge-due' && !challengeState) {
+      escalationDisposition = 'automation-retry';
+    }
+    const challengeDueAt = challengeState?.due_at || null;
+    let effectiveDisposition = escalationDisposition;
     if (shouldEscalate) {
       const firstSeenAt = priorAttentionKey === attentionKey
         ? previousAttention.first_seen_at || new Date().toISOString()
@@ -4403,22 +5019,91 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           next_action: authorityEvidence.humanAction,
         };
       } else {
+        const recoveryOwnerAttempt = String(authorityOwnerAttempt ||
+          `${context.repo.owner}/${context.repo.repo}:` +
+          `${context.runId || process.env.GITHUB_RUN_ID || ''}:` +
+          `${context.runAttempt || process.env.GITHUB_RUN_ATTEMPT || ''}`).toLowerCase();
+        const attemptBoundRecoveryCandidate = escalationDisposition === 'automation-retry' &&
+          agentExecutionStarted === false &&
+          previousAttention.disposition === 'challenge-due' &&
+          previousAttention.generation &&
+          /^[a-z0-9_.-]+\/[a-z0-9_.-]+:\d+:\d+$/.test(recoveryOwnerAttempt);
+        let attemptBoundRecoveryMarkers = {};
+        if (attemptBoundRecoveryCandidate) {
+          try {
+            const repository = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const request = requester(github);
+            const ownsRecoveryReceipt = await authorityAttemptOwnsRecoveryReceipt({
+              request,
+              repository,
+              prNumber,
+              ownerAttempt: recoveryOwnerAttempt,
+            });
+            if (ownsRecoveryReceipt) {
+              attemptBoundRecoveryMarkers = {
+                recovery_generation: previousAttention.generation,
+                recovery_owner_attempt: recoveryOwnerAttempt,
+              };
+            }
+          } catch (error) {
+            core?.warning?.(
+              `Authority recovery marker ownership check failed: ${error.message}`,
+            );
+          }
+        }
+        // A later retry may write this summary before the original attempt's
+        // reporter projects its settled receipt. Keep that attempt's markers.
+        const pendingRecovery = escalationDisposition === 'automation-retry' &&
+          previousAttention.owner === 'automation' &&
+          previousAttention.disposition === 'automation-retry' &&
+          /^[a-f0-9]{64}$/.test(previousAttention.recovery_generation || '') &&
+          /^[a-z0-9_.-]+\/[a-z0-9_.-]+:\d+:\d+$/.test(
+            previousAttention.recovery_owner_attempt || '');
+        const preservePendingChallenge = attemptBoundRecoveryCandidate &&
+          previousAttention.disposition === 'challenge-due' &&
+          /^[a-f0-9]{64}$/.test(previousAttention.generation || '');
+        effectiveDisposition = preservePendingChallenge
+          ? 'challenge-due'
+          : escalationDisposition;
         newState.attention = {
           key: attentionKey,
-          disposition: escalationDisposition,
+          disposition: effectiveDisposition,
           owner: 'automation',
           first_seen_at: firstSeenAt,
-          challenge_due_at: challengeDueAt,
-          boundary_fingerprint: escalationDisposition === 'challenge-due'
-            ? authorityEvidence.fingerprint
+          challenge_due_at: preservePendingChallenge
+            ? previousAttention.challenge_due_at
+            : challengeDueAt,
+          generation: preservePendingChallenge
+            ? previousAttention.generation
+            : (challengeState?.generation || ''),
+          expires_at: preservePendingChallenge
+            ? previousAttention.expires_at
+            : (challengeState?.expires_at || ''),
+          boundary_fingerprint: effectiveDisposition === 'challenge-due'
+            ? (preservePendingChallenge
+              ? previousAttention.boundary_fingerprint
+              : authorityEvidence.fingerprint)
             : '',
-          boundary_detail: escalationDisposition === 'challenge-due'
-            ? authorityEvidence.detail
+          boundary_detail: effectiveDisposition === 'challenge-due'
+            ? (preservePendingChallenge
+              ? previousAttention.boundary_detail
+              : authorityEvidence.detail)
             : '',
-          next_action: escalationDisposition === 'challenge-due'
+          ...(Object.keys(attemptBoundRecoveryMarkers).length ? attemptBoundRecoveryMarkers : pendingRecovery ? {
+            recovery_generation: previousAttention.recovery_generation,
+            recovery_owner_attempt: previousAttention.recovery_owner_attempt,
+          } : {}),
+          next_action: effectiveDisposition === 'challenge-due'
             ? 'Independently rerun the current operation and confirm the same redacted authority-boundary fingerprint.'
             : 'Route to automation retry/backoff, CI repair, alternate agent, or review fallback.',
         };
+        if (preservePendingChallenge && shouldIssueTerminalRecoveryLease) {
+          if (Object.keys(previousRecoveryLease).length) {
+            newState.recovery_lease = previousRecoveryLease;
+          } else {
+            delete newState.recovery_lease;
+          }
+        }
       }
     }
 
@@ -4474,16 +5159,22 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         // First persist a durable automation-owned transition containing the
         // exact action. If either later API call fails, the PR never falls back
         // to an actionless or falsely human-owned state.
+        const pendingAttention = {
+          key: attentionKey,
+          disposition: 'challenge-due',
+          owner: 'automation',
+          first_seen_at: previousAttention.first_seen_at || new Date().toISOString(),
+          challenge_due_at: pendingAuthorityClaim.due_at,
+          generation: pendingAuthorityClaim.generation,
+          expires_at: pendingAuthorityClaim.expires_at,
+          boundary_fingerprint: authorityEvidence.fingerprint,
+          boundary_detail: authorityEvidence.detail,
+          confirmation_pending_label: true,
+          next_action: authorityEvidence.humanAction,
+        };
         const pendingState = {
           ...newState,
-          attention: {
-            ...newState.attention,
-            disposition: 'challenge-due',
-            owner: 'automation',
-            challenge_due_at: new Date().toISOString(),
-            confirmation_pending_label: true,
-            next_action: authorityEvidence.humanAction,
-          },
+          attention: pendingAttention,
         };
         const pendingLines = [
           ...summaryLines,
@@ -4506,12 +5197,68 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           hardHumanLabelApplied = true;
         } catch (error) {
           escalationDisposition = 'challenge-due';
+          effectiveDisposition = escalationDisposition;
           newState.attention = pendingState.attention;
           core?.warning?.(`Failed to apply needs-human; retaining durable authority challenge: ${error.message}`);
         }
 
         if (hardHumanLabelApplied) {
-          summaryLines.push(
+          if (pendingAuthorityClaim) {
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            const confirmation = {
+              request: requester(github), repository, prNumber, claim: pendingAuthorityClaim,
+              ownerAttempt: `${repository.toLowerCase()}:${context.runId || process.env.GITHUB_RUN_ID || ''}:${context.runAttempt || process.env.GITHUB_RUN_ATTEMPT || ''}`,
+              provider: agentType,
+              headSha: inputs.head_sha ?? inputs.headSha,
+            };
+            // Confirmation cannot grant another run: it only settles the same
+            // consumed receipt after needs-human was applied. Retry once for
+            // an ambiguous PR read or conditional ledger write before leaving
+            // the hard label and receipt pending for operator reconciliation.
+            for (let attempt = 0; attempt < 2 && !authorityChallengeConfirmed; attempt++) {
+              try {
+                authorityChallengeConfirmed = await confirmChallenge(confirmation);
+              } catch (error) {
+                core?.warning?.(`Authority receipt confirmation unavailable: ${error.message}`);
+              }
+            }
+            if (!authorityChallengeConfirmed) {
+              const repository = `${context.repo.owner}/${context.repo.repo}`;
+              let recovery = { status: 'uncertain' };
+              try {
+                recovery = await reopenUnconfirmedChallenge({
+                  request: requester(github), repository, prNumber, claim: pendingAuthorityClaim,
+                  ownerAttempt: `${repository.toLowerCase()}:${context.runId || process.env.GITHUB_RUN_ID || ''}:${context.runAttempt || process.env.GITHUB_RUN_ATTEMPT || ''}`,
+                  provider: agentType,
+                  headSha: inputs.head_sha ?? inputs.headSha,
+                  workerEvidence: 'unknown',
+                });
+              } catch (error) {
+                core?.warning?.(`Authority confirmation reconciliation unavailable: ${error.message}`);
+              }
+              if (recovery.status === 'confirmed') {
+                authorityChallengeConfirmed = true;
+              } else {
+                escalationDisposition = 'challenge-due';
+                effectiveDisposition = escalationDisposition;
+                newState.attention = {
+                  ...pendingAttention,
+                  generation: recovery.state?.generation || pendingAttention.generation,
+                  challenge_due_at: recovery.state?.due_at || pendingAttention.challenge_due_at,
+                  expires_at: recovery.state?.expires_at || pendingAttention.expires_at,
+                  confirmation_pending_label: true,
+                  next_action: 'Reconcile the unconfirmed authority challenge and workflow-owned needs-human label.',
+                };
+                if (recovery.status === 'reopened') {
+                  // Reopening is allowed only after a fresh same-head read proves
+                  // that needs-human is already absent. Never infer label ownership
+                  // from addLabels success or delete a concurrent human blocker.
+                  newState.attention.confirmation_pending_label = false;
+                }
+              }
+            }
+          }
+          if (authorityChallengeConfirmed) summaryLines.push(
             '',
             '### 🛑 Independent Authority Challenge Confirmed',
             '',
@@ -4519,6 +5266,34 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
             `**Exact human action:** ${authorityEvidence.humanAction}`,
           );
         }
+      }
+
+      // Render terminal guidance only after receipt ownership and authority
+      // reconciliation have selected the final disposition. Rendering from the
+      // earlier escalation candidate can falsely advertise an ordinary retry
+      // while a consumed authority receipt is being preserved as challenge-due.
+      if (!isRateLimitExhausted && stop) {
+        const challengeDue = effectiveDisposition === 'challenge-due';
+        summaryLines.push(
+          '',
+          challengeDue
+            ? '### 🔎 Paused – Independent Authority Challenge Required'
+            : '### 🔁 Paused – Automation Recovery Required',
+          '',
+          challengeDue
+            ? 'The keepalive loop found a possible access boundary. Automation must verify it before asking a human.'
+            : 'The keepalive loop paused this execution strategy after repeated failures; ownership remains with automation.',
+          '',
+          '**To resume:**',
+          challengeDue
+            ? '1. Reproduce the access failure from current state and verify the exact unavailable permission or secret'
+            : '1. Route the failure to CI repair, retry/backoff, alternate-agent, review fallback, or issue decomposition',
+          '2. Record a concrete next action and responsible automation worker',
+          '3. Use `needs-human` only after an independent review proves a real authority boundary',
+          '4. Re-run Gate or apply the automation retry path',
+          '',
+          '_Or manually edit this comment to reset `failure: {}` in the state below._',
+        );
       }
 
       summaryLines.push('', formatStateComment(newState));
@@ -4572,9 +5347,9 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       }
 
       if (shouldEscalate) {
-        const routingLabel = escalationDisposition === 'needs-human'
+        const routingLabel = effectiveDisposition === 'needs-human'
           ? 'needs-human'
-          : escalationDisposition === 'challenge-due'
+          : effectiveDisposition === 'challenge-due'
             ? 'agent:needs-attention'
             : 'agent:retry';
         const addRoutingLabel = () => github.rest.issues.addLabels({
@@ -4592,11 +5367,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
             core,
             automationOwned: previousAttentionAutomationOwned,
           });
-          if (escalationDisposition === 'needs-human') {
+          if (effectiveDisposition === 'needs-human') {
             // The hard blocker was applied before the human-owned state was
             // persisted. Only now may the recoverable label be removed.
             await clearAutomationAttention();
-          } else if (escalationDisposition === 'challenge-due') {
+          } else if (effectiveDisposition === 'challenge-due') {
             // Adding an already-present label is idempotent. Never remove the
             // only sweep-routing signal while renewing or replacing a challenge.
             await addRoutingLabel();
@@ -4608,13 +5383,13 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
             await clearAutomationAttention();
           }
         } catch (error) {
-          if (core) core.warning(`Failed to add ${escalationDisposition} routing label: ${error.message}`);
+          if (core) core.warning(`Failed to add ${effectiveDisposition} routing label: ${error.message}`);
         }
         // Every automation-owned terminal gets one immediate recovery lease.
         // Persist the issued/consumed lease across events so later ordinary
         // sweeps cannot mint another lease for the same terminal boundary.
         if (
-          escalationDisposition === 'automation-retry' &&
+          effectiveDisposition === 'automation-retry' &&
           !isForceRetry &&
           (!stop || shouldIssueTerminalRecoveryLease)
         ) {
@@ -4822,7 +5597,7 @@ async function markAgentRunning({ github: rawGithub, context, core, inputs }) {
     );
   }
   const prBody = await fetchPrBody({ github, context, prNumber, core });
-  const focusSections = prBody ? normaliseChecklistSections(parseScopeTasksAcceptanceSections(prBody)) : {};
+  const focusSections = prBody ? parseKeepaliveChecklistSections(prBody) : {};
   const focusItems = extractChecklistItems(focusSections.tasks || focusSections.acceptance || '');
   const focusUnchecked = focusItems.filter((item) => !item.checked);
   const attemptedTasks = normaliseAttemptedTasks(previousState?.attempted_tasks);
@@ -4868,8 +5643,35 @@ async function markAgentRunning({ github: rawGithub, context, core, inputs }) {
 
   // Preserve state from previous summary (don't modify state while running)
   const preservedState = previousState || {};
+  if (inputs.deterministic_gates) {
+    const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: prNumber });
+    const gates = await acceptanceGatePlan({
+      github, context, pr, state: { deterministic_gates: inputs.deterministic_gates },
+    });
+    if (pr.head.sha !== inputs.deterministic_gates.head_sha ||
+        gates.source_hash !== inputs.deterministic_gates.source_hash) {
+      core?.warning('PR head or source acceptance criteria changed; skipping stale deterministic gate persistence');
+    } else {
+      preservedState.deterministic_gates = {
+        head_sha: gates.head_sha, source_hash: gates.source_hash, results: gates.results,
+      };
+      await github.rest.pulls.update({
+        ...context.repo, pull_number: prNumber, body: renderDeterministicGates(pr.body || '', gates),
+      });
+      summaryLines.push('', `Deterministic gates: ${gates.passed}/${gates.total} passed`);
+    }
+  }
   preservedState.running = true;
   preservedState.running_since = new Date().toISOString();
+  const runningRunId = context.runId || process.env.GITHUB_RUN_ID || '';
+  if (runningRunId) {
+    preservedState.running_owner_attempt = (
+      `${context.repo.owner}/${context.repo.repo}:${runningRunId}:` +
+      `${context.runAttempt || process.env.GITHUB_RUN_ATTEMPT || '1'}`
+    ).toLowerCase();
+  } else {
+    delete preservedState.running_owner_attempt;
+  }
   if (suggestedFocus?.text) {
     preservedState.current_focus = suggestedFocus.text;
     preservedState.current_focus_set_at = new Date().toISOString();
@@ -5318,6 +6120,7 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
   // Update PR body to check off matched tasks
   let updatedBody = pr.body;
   let checkedCount = 0;
+  let llmTasksChecked = 0;
 
   for (const match of highConfidence) {
     // Escape special regex characters in task text
@@ -5327,6 +6130,7 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     if (pattern.test(updatedBody)) {
       updatedBody = updatedBody.replace(pattern, '$1$2[x]$3');
       checkedCount++;
+      if (match.source === 'llm') llmTasksChecked++;
       log(`Auto-checked task: ${match.task.slice(0, 50)}... (${match.reason})`);
     }
   }
@@ -5389,16 +6193,99 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
   return {
     updated: true,
     tasksChecked: checkedCount,
+    llmTasksChecked,
     details: `Auto-checked ${checkedCount} task(s)${sourceInfo}: ${highConfidence.map(m => m.task.slice(0, 30) + '...').join(', ')}`,
     sources,
   };
 }
 
+/**
+ * Pick the agent that verifies an implementing agent's work (Workflows#4041).
+ *
+ * The verification step must not run on the agent that wrote the code: the same model grading
+ * its own work produced false PASS verdicts (PR #228). Resolution order:
+ *   1. an explicit repository `verifier_agent`;
+ *   2. the implementing agent's registry `independent_verifier` (one agent or a list): when several
+ *      are usable one is picked AT RANDOM, so no proven agent is paired one-to-one with a less
+ *      proven one;
+ *   3. the historical Codex <-> Claude pairing (kept unconditional so existing behaviour holds);
+ *   4. otherwise the proven agents (Codex, Claude) that are usable, picked at random, then the
+ *      first other usable agent in registry order;
+ *   5. otherwise the implementing agent itself, reported as `none-available` so the caller can warn.
+ * An alternate whose credentials are absent is never chosen by rules 2 and 4: that would turn a
+ * self-verification into a failed round.
+ */
+function agentHasCredentials(key, env) {
+  const flags = env || {};
+  if (key === 'claude') {
+    return flags.HAS_CLAUDE_AUTH === 'true' || flags.HAS_CLAUDE_OAUTH === 'true';
+  }
+  return flags[`HAS_${String(key).toUpperCase()}_AUTH`] === 'true';
+}
+
+function resolveIndependentVerifier({
+  agentType,
+  configuredVerifier,
+  registry,
+  env = process.env,
+  workflowText = '',
+  random = Math.random,
+} = {}) {
+  const implementing = normalise(agentType).toLowerCase();
+  const explicit = normalise(configuredVerifier).toLowerCase();
+  if (explicit) {
+    return { agent: explicit, source: 'config' };
+  }
+  const agents = (registry && registry.agents) || {};
+  const usable = (key) => {
+    if (!key || key === implementing) return false;
+    const entry = agents[key];
+    if (!entry || entry.enabled === false || !entry.runner_workflow) return false;
+    if (!entry.capabilities || entry.capabilities.pr_keepalive !== true) return false;
+    if (!new RegExp(`^  run-${key}:`, 'm').test(workflowText)) return false;
+    return agentHasCredentials(key, env);
+  };
+  const choose = (keys) => keys[Math.min(keys.length - 1, Math.floor(random() * keys.length))];
+  const declaredRaw = agents[implementing] && agents[implementing].independent_verifier;
+  // The registry loader reads a flow list (`[a, b]`) as one string, so accept both forms.
+  const declaredList = Array.isArray(declaredRaw)
+    ? declaredRaw
+    : String(declaredRaw || '')
+      .replace(/^\s*\[|\]\s*$/g, '')
+      .split(',');
+  const declared = declaredList
+    .map((key) => normalise(key).toLowerCase())
+    .filter((key, index, all) => key && all.indexOf(key) === index && usable(key));
+  if (declared.length) {
+    return { agent: choose(declared), source: declared.length > 1 ? 'registry-random' : 'registry' };
+  }
+  const historical = { codex: 'claude', claude: 'codex' }[implementing];
+  if (historical) {
+    return { agent: historical, source: 'historical' };
+  }
+  const proven = ['codex', 'claude'].filter(usable);
+  if (proven.length) {
+    return { agent: choose(proven), source: proven.length > 1 ? 'first-available-random' : 'first-available' };
+  }
+  const order = Object.keys(agents);
+  const pick = order.find((key, index) => order.indexOf(key) === index && usable(key));
+  if (pick) {
+    return { agent: pick, source: 'first-available' };
+  }
+  return { agent: implementing, source: 'none-available' };
+}
+
 module.exports = {
+  resolveIndependentVerifier,
+  classifyCompletion,
+  loadLatestCompletion,
+  acceptanceGatePlan,
+  renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,
   parseConfig,
   buildTaskAppendix,
+  buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,
   evaluateKeepaliveLoop,
