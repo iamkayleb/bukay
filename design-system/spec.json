@@ -129,8 +129,8 @@
     },
     "stranger-understands": {
       "actor": "stranger",
-      "statement": "someone who lands on / can tell what Bukay is and reach a booking",
-      "maxTaps": 3,
+      "statement": "someone who lands on / understands that Bukay takes bookings over WhatsApp with payment, and can open the shared Bukay number when it is configured",
+      "maxTaps": 1,
       "entry": "/"
     }
   }
