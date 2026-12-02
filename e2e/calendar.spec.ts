@@ -8,6 +8,15 @@ import { expect, test, type Page } from "@playwright/test";
  *
  * Uses the seeded `demo` tenant and its pinned 2026-06-15 booking. OTP is
  * replaced the same way as `clients.spec.ts` so the browser can finish login.
+ *
+ * This is the only spec that may sign in as the demo owner through the OTP
+ * form. Sends are rate limited per phone in server memory — a 30-second resend
+ * cooldown, 5 per 15 minutes — and the suite runs serially in well under that,
+ * so a second spec issuing to this phone gets `cooldown` and fails at the
+ * login page. `today.spec.ts` did, and left the UI lane red on main for two
+ * days. A new spec that needs this owner should mint a session cookie, as
+ * `today.spec.ts` and `mobile-layout.spec.ts` now do, or use a fresh random
+ * phone, as `clients.spec.ts` does.
  */
 
 const db = new PrismaClient();
