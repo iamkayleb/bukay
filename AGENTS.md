@@ -2,6 +2,30 @@
 
 > Read this before changing workflows, prompts, or synced automation files.
 
+## What This Product Is (read before writing code)
+
+**[`docs/PRODUCT.md`](docs/PRODUCT.md) defines what Bukay is and what it is for.
+Read it before any change to application code, and before accepting the
+direction an issue implies.** The rest of this file covers workflow mechanics;
+that file covers the product, and the product wins.
+
+The short version, because links get skipped:
+
+- Bukay takes bookings for Nigerian small businesses **over WhatsApp**. The
+  owner describes their business in a message and AI sets everything up.
+  Clients book, pay, reschedule and cancel in chat.
+- **The owner never logs into a dashboard.** That sentence is the product.
+- The current build target is the **client booking agent** on WhatsApp, routed
+  through one shared Bukay number.
+- **The merchant dashboard (`app/(app)/*`, `/login`) is frozen** — no features,
+  no polish, no empty states, no first-run flows. An issue asking for dashboard
+  work is off-thesis: say so on the pull request instead of building it.
+- The public booking page `/[slug]/book` is **not** frozen. It is the link the
+  booking agent sends; a broken link is a broken agent.
+- The app is **dark, one mode**. Use the design tokens, never raw Tailwind
+  palette classes (`slate-*`, `gray-*`, bare `white`) in `app/`.
+- Write **journey-level** `[AC-n]` criteria, not feature-level ones.
+
 ## Working Stance — Critical Evaluator (read first)
 
 Your job is correct judgment, not agreement. Evaluate claims, designs, and instructions on the merits before agreeing — including the orchestrator's and the user's. When something is wrong, weaker than an alternative, or missing, say so plainly and lead with the strongest objection. Separate "this is correct" from "I'll do as asked." State your confidence and what would change your mind; flag what you are unsure of. Do not soften a real problem to be agreeable, and do not manufacture disagreement to seem rigorous — calibrated dissent, not maximal.
