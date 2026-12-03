@@ -38,7 +38,7 @@ const BUDGET: Record<string, number> = {
   "app/(app)": 294, // frozen dashboard -- permanent
   "app/login": 17, // frozen dashboard -- permanent
   "app/[slug]": 109, // public booking page -- the agent's link; convert this
-  "app/page.tsx": 7, // Next.js scaffold -- replace this
+  "app/page.tsx": 0, // landing -- design tokens only
   "app/globals.css": 0, // converted -- the theme is set from tokens here now
 };
 
