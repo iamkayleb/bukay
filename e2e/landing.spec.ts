@@ -36,6 +36,7 @@ test("[AC-2] exactly one accent-styled primary action reflects WhatsApp configur
     await expect(page.getByTestId("whatsapp-unconfigured")).toHaveCount(0);
   } else {
     await expect(page.getByTestId("whatsapp-unconfigured")).toBeVisible();
+    await expect(page.getByText(/Meta approves/i)).toBeVisible();
     await expect(waLinks).toHaveCount(0);
   }
 });
