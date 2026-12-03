@@ -1,0 +1,10 @@
+{
+  "product": {
+    "repo": "iamkayleb/bukay",
+    "ref": "main",
+    "paths": [
+      "docs/PRODUCT.md",
+      "design-system/spec.json"
+    ]
+  }
+}

@@ -255,3 +255,6 @@ langsmith-fleet-worker-attempt.json
 test-results/
 playwright-report/
 ui-acceptance.json
+
+# Materialised agent reference packs (rebuilt per run)
+.reference/
