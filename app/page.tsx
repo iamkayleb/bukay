@@ -7,7 +7,7 @@ export default function HomePage() {
     <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-6 bg-bg px-6 py-10">
       <header className="space-y-3">
         <p className="text-ds-xs uppercase tracking-[0.2em] text-accent">Bukay</p>
-        <h1 className="font-heading text-3xl font-heading text-ink md:text-4xl">
+        <h1 className="font-heading text-3xl text-ink md:text-4xl">
           Bookings on WhatsApp
         </h1>
         <p className="text-ds-base text-muted">
