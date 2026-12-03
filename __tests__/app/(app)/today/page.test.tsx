@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
   bookings: [] as BookingRow[],
   paidPayments: [] as PaidPaymentRow[],
   timezone: "Africa/Lagos",
+  activeServiceCount: 1,
+  openHourCount: 1,
   findMany: vi.fn(),
   tenantFindUnique: vi.fn(),
 }));
@@ -86,6 +88,10 @@ vi.mock("@/app/db/prisma", () => ({
     },
     service: {
       findMany: vi.fn(),
+      count: async () => state.activeServiceCount,
+    },
+    businessHour: {
+      count: async () => state.openHourCount,
     },
   },
 }));
@@ -119,9 +125,12 @@ beforeEach(() => {
   state.bookings = [];
   state.paidPayments = [];
   state.timezone = "Africa/Lagos";
+  state.activeServiceCount = 1;
+  state.openHourCount = 1;
   state.findMany.mockReset();
   state.tenantFindUnique.mockReset();
   state.tenantFindUnique.mockImplementation(async () => ({
+    slug: "ada-cuts",
     timezone: state.timezone,
     currency: "NGN",
   }));
@@ -369,5 +378,42 @@ describe("today bookings", () => {
     const summarySection = html.split('aria-label="Today summary"')[1]?.split("</dl>")[0] ?? "";
     expect(summarySection).toMatch(/>\s*0\s*</);
     expect(summarySection).toContain(formatPrice(0, "NGN"));
+  });
+
+  it("shows the setup checklist above the summary while setup is incomplete", async () => {
+    state.headers.set("cookie", tenantSessionCookie("tenant-new"));
+    state.activeServiceCount = 0;
+    state.openHourCount = 0;
+
+    const html = renderToStaticMarkup(await TodaySchedule({ now }));
+
+    expect(html).toContain('aria-label="Setup checklist"');
+    expect(html).toContain("Add your first service");
+    expect(html).toContain("Set your opening hours");
+    expect(html.indexOf('aria-label="Setup checklist"')).toBeLessThan(
+      html.indexOf('aria-label="Today summary"')
+    );
+  });
+
+  it("keeps the checklist while one item is still outstanding", async () => {
+    state.headers.set("cookie", tenantSessionCookie("tenant-new"));
+    state.activeServiceCount = 1;
+    state.openHourCount = 0;
+
+    const html = renderToStaticMarkup(await TodaySchedule({ now }));
+
+    expect(html).toContain('aria-label="Setup checklist"');
+    expect(html).toMatch(/href="\/services"[^>]*>[\s\S]*?Done/);
+    expect(html).toMatch(/href="\/settings"[^>]*>[\s\S]*?To do/);
+  });
+
+  it("omits the checklist entirely once setup is complete", async () => {
+    state.headers.set("cookie", tenantSessionCookie("tenant-1"));
+
+    const html = renderToStaticMarkup(await TodaySchedule({ now }));
+
+    expect(html).not.toContain('aria-label="Setup checklist"');
+    expect(html).not.toContain("Add your first service");
+    expect(html).toContain('aria-label="Today summary"');
   });
 });

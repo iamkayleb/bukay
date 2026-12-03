@@ -89,6 +89,7 @@ vi.mock("@/app/db/prisma", () => {
             active: true,
           },
         ],
+        count: async () => 1,
       },
       client: {
         findMany: async () => [{ id: "client-1", name: LONG_CLIENT, phone: "+2348000000001" }],
@@ -98,6 +99,7 @@ vi.mock("@/app/db/prisma", () => {
           { dayOfWeek: 1, opensAt: "09:00", closesAt: "18:00", isClosed: false },
           { dayOfWeek: 2, opensAt: "09:00", closesAt: "18:00", isClosed: false },
         ],
+        count: async () => 2,
       },
     },
   };
@@ -111,6 +113,7 @@ import PaymentsPage from "@/app/(app)/payments/page";
 import ServicesPage from "@/app/(app)/services/page";
 import SettingsPage from "@/app/(app)/settings/page";
 import TodayPage from "@/app/(app)/today/page";
+import { SetupChecklist } from "@/app/(app)/today/setup-checklist";
 import { TEST_SESSION_SECRET, tenantSessionCookie } from "@/__tests__/helpers/tenant-auth";
 
 const RESPONSIVE_PREFIX = /^(sm|md|lg|xl|2xl):/;
@@ -221,6 +224,16 @@ describe("merchant pages at 390px", () => {
     expect(inShell("/services", await ServicesPage())).toContain(LONG_SERVICE);
     expect(inShell("/payments", await PaymentsPage())).toContain(LONG_CLIENT);
     expect(inShell("/settings", await SettingsPage({}))).toContain('data-day-of-week="1"');
+  });
+
+  it.each([
+    ["outstanding", { hasActiveService: false, hasOpenHours: false }],
+    ["complete", { hasActiveService: true, hasOpenHours: true }],
+  ])("the %s first-run checklist carries no fixed width over 390px", (_, status) => {
+    const html = inShell("/today", <SetupChecklist slug="ada-salon" status={status} />);
+
+    expect(html).toContain("Add your first service");
+    expect(widthsWiderThanPhone(html)).toEqual([]);
   });
 
   it("the calendar's booking rows (loaded client-side) carry no fixed width over 390px", () => {

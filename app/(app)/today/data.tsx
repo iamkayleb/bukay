@@ -1,6 +1,8 @@
 import { prisma } from "@/app/db/prisma";
 import { runWithTenantContext } from "@/app/tenancy/tenant-context";
 import { resolveSignedInTenantId } from "../services/services-list";
+import { getSetupStatus, isSetupComplete, type SetupStatus } from "../setup-status";
+import { SetupChecklist } from "./setup-checklist";
 import { TodaySummaryPanel, type TodaySummaryFigures } from "./summary";
 
 export type { TodaySummaryFigures } from "./summary";
@@ -28,6 +30,7 @@ type BookingRow = {
 };
 
 type TenantDayContext = {
+  slug: string;
   timeZone: string;
   currency: string;
   start: Date;
@@ -37,12 +40,12 @@ type TenantDayContext = {
 async function resolveTenantDayContext(tenantId: string, now: Date): Promise<TenantDayContext> {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
-    select: { timezone: true, currency: true },
+    select: { slug: true, timezone: true, currency: true },
   });
   const timeZone = tenant?.timezone?.trim() || DEFAULT_TIME_ZONE;
   const currency = tenant?.currency?.trim() || "NGN";
   const { start, end } = zonedDayRange(timeZone, now);
-  return { timeZone, currency, start, end };
+  return { slug: tenant?.slug ?? "", timeZone, currency, start, end };
 }
 
 function bookingsInDayWhere(tenantId: string, start: Date, end: Date) {
@@ -154,8 +157,13 @@ export async function queryTodaySummaryFigures(
 async function loadTodayScheduleData(
   tenantId: string,
   now = new Date()
-): Promise<{ timeZone: string; bookings: TodayBooking[]; summary: TodaySummary }> {
-  const { timeZone, currency, start, end } = await resolveTenantDayContext(tenantId, now);
+): Promise<{
+  slug: string;
+  timeZone: string;
+  bookings: TodayBooking[];
+  summary: TodaySummary;
+}> {
+  const { slug, timeZone, currency, start, end } = await resolveTenantDayContext(tenantId, now);
 
   return runWithTenantContext({ tenantId }, async () => {
     const [bookingRows, moneyTakenCents] = await Promise.all([
@@ -176,6 +184,7 @@ async function loadTodayScheduleData(
     ]);
 
     return {
+      slug,
       timeZone,
       bookings: mapBookingRows(bookingRows),
       summary: computeTodaySummaryFigures(bookingRows, moneyTakenCents, currency),
@@ -236,9 +245,12 @@ const emptySummary: TodaySummary = {
 
 export async function TodaySchedule({ now = new Date() }: { now?: Date } = {}) {
   const tenantId = await resolveSignedInTenantId();
-  const { timeZone, bookings, summary } = tenantId
-    ? await loadTodayScheduleData(tenantId, now)
-    : { timeZone: DEFAULT_TIME_ZONE, bookings: [], summary: emptySummary };
+  const [{ slug, timeZone, bookings, summary }, setupStatus] = tenantId
+    ? await Promise.all([loadTodayScheduleData(tenantId, now), getSetupStatus(tenantId)])
+    : [
+        { slug: "", timeZone: DEFAULT_TIME_ZONE, bookings: [], summary: emptySummary },
+        null as SetupStatus | null,
+      ];
 
   return (
     <section className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-10 sm:px-6 sm:py-14">
@@ -249,6 +261,10 @@ export async function TodaySchedule({ now = new Date() }: { now?: Date } = {}) {
           Appointments scheduled for this business today.
         </p>
       </div>
+
+      {setupStatus && !isSetupComplete(setupStatus) ? (
+        <SetupChecklist slug={slug} status={setupStatus} />
+      ) : null}
 
       <TodaySummaryPanel summary={summary} />
 
