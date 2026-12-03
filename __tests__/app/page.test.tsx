@@ -52,6 +52,7 @@ describe("Home page", () => {
     const html = renderHome();
 
     expect(html).toContain('data-testid="whatsapp-unconfigured"');
+    expect(html).toContain("Meta approves");
     expect(html).not.toMatch(/href="https:\/\/wa\.me\//);
     const classes = primaryActionClasses(html);
     expect(classes).toEqual(

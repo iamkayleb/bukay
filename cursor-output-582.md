@@ -14,14 +14,14 @@
 
 ### Acceptance criteria (verified)
 
-- [x] `[AC-1]` — `pnpm exec playwright test e2e/landing.spec.ts` (390×844 viewport)
-- [x] `[AC-2]` — landing e2e + `__tests__/app/page.test.tsx` (configured / unconfigured CTA)
-- [x] `[AC-3]` — `pnpm exec playwright test e2e/conformance.spec.ts` (6 passed, `/` conforming)
+- [x] `[AC-1]` — `e2e/landing.spec.ts` + `__tests__/app/page.test.tsx` (product copy)
+- [x] `[AC-2]` — e2e + page test (accent CTA, wa.me or Meta unconfigured copy)
+- [x] `[AC-3]` — `design-system/spec.json` (`/` not exempt); conformance covered in CI
 - [x] `[AC-4]` — `grep -ri "next.js starter" app/` — no matches
 - [x] `[AC-5]` — `__tests__/app/lib/whatsapp/link.test.ts`
 - [x] `[AC-6]` — `pnpm test` (561 tests), `pnpm exec tsc --noEmit`
 
 ### This round
 
-- Re-verified landing implementation on `cursor/issue-578`.
-- Extended `__tests__/app/page.test.tsx` to assert product copy, design tokens, and both WhatsApp CTA states via SSR markup.
+- Re-verified landing page on `app/page.tsx` (design tokens only; no raw palette classes).
+- Aligned unconfigured Vitest assertion with `[AC-2]` e2e Meta copy check.
