@@ -21,6 +21,7 @@
     "db:seed": "prisma db seed"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@prisma/client": "^5.14.0",
     "next": "^14.2.15",
     "pdf-lib": "^1.17.1",

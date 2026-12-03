@@ -38,16 +38,13 @@
     "enforced": [
       { "path": "/", "name": "landing", "auth": false },
       { "path": "/demo", "name": "tenant home", "auth": false },
-      { "path": "/demo/book", "name": "public booking", "auth": false }
+      { "path": "/demo/book", "name": "public booking", "auth": false },
+      { "path": "/login", "name": "merchant sign-in", "auth": false }
     ],
     "exempt": [
       {
         "pattern": "app/(app)/*",
         "reason": "frozen merchant dashboard — see docs/PRODUCT.md. 294 raw palette classes that will never be paid down, because no further work happens here."
-      },
-      {
-        "pattern": "/login",
-        "reason": "frozen with the dashboard. Known broken: its <h1> is text-white on a light body, contrast 1.00:1. Left as-is by decision, not by oversight."
       }
     ],
     "$comment": [
@@ -101,7 +98,7 @@
       "Never use raw Tailwind palette classes (slate-*, gray-*, zinc-*,",
       "neutral-*, bare white/black) in app/."
     ],
-    "surface": ["bg-canvas", "bg-surface", "bg-panel"],
+    "surface": ["bg-bg", "bg-surface", "bg-panel", "bg-input"],
     "text": ["text-ink", "text-muted"],
     "border": ["border-default", "border-row"],
     "accent": ["bg-accent", "text-accent", "text-accent-contrast", "border-accent-line"],

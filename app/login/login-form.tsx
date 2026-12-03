@@ -24,10 +24,10 @@ export type AuthResult = { ok: true } | { ok: false; error: string };
 type Fetcher = typeof fetch;
 
 const fieldClassName =
-  "mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-emerald-400";
+  "mt-1 w-full rounded-md border border-default bg-input px-3 py-2 text-sm text-ink outline-none focus:border-accent";
 
 const submitClassName =
-  "rounded-md bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60";
+  "inline-flex min-h-[44px] items-center justify-center rounded-btn bg-accent px-4 py-2 text-sm font-semibold text-accent-contrast hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60";
 
 function errorTextFromBody(data: unknown, statusText: string): string {
   if (data && typeof data === "object" && "error" in data) {
@@ -135,14 +135,11 @@ export function LoginFormFields({
   onCodeSubmit,
 }: LoginFormFieldsProps) {
   return (
-    <section
-      aria-label="Login form"
-      className="rounded-lg border border-slate-800 bg-slate-900/60 p-6"
-    >
+    <section aria-label="Login form" className="rounded-lg border border-default bg-surface/60 p-6">
       {state.step === "phone" ? (
         <form className="space-y-4" onSubmit={onPhoneSubmit}>
           <label className="block" htmlFor="login-phone">
-            <span className="text-sm font-medium text-slate-200">Phone number</span>
+            <span className="text-sm font-medium text-ink">Phone number</span>
             <input
               autoComplete="tel"
               className={fieldClassName}
@@ -166,11 +163,11 @@ export function LoginFormFields({
         </form>
       ) : (
         <form className="space-y-4" onSubmit={onCodeSubmit}>
-          <p className="text-sm text-slate-300">
-            Enter the verification code sent to <span className="text-white">{state.phone}</span>.
+          <p className="text-sm text-muted">
+            Enter the verification code sent to <span className="text-ink">{state.phone}</span>.
           </p>
           <label className="block" htmlFor="login-code">
-            <span className="text-sm font-medium text-slate-200">Verification code</span>
+            <span className="text-sm font-medium text-ink">Verification code</span>
             <input
               autoComplete="one-time-code"
               className={fieldClassName}
