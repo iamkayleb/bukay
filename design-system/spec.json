@@ -39,7 +39,8 @@
       { "path": "/", "name": "landing", "auth": false },
       { "path": "/demo", "name": "tenant home", "auth": false },
       { "path": "/demo/book", "name": "public booking", "auth": false },
-      { "path": "/login", "name": "merchant sign-in", "auth": false }
+      { "path": "/login", "name": "merchant sign-in", "auth": false },
+      { "path": "/no-such-business", "name": "not found", "auth": false }
     ],
     "exempt": [
       {
