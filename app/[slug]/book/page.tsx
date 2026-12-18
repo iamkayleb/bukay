@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { createPublicBooking } from "@/app/api/public/bookings/create-public-booking";
 import { computeSlots } from "@/app/lib/availability";
+import { formatDuration, formatPrice } from "@/app/lib/format";
 import { prisma } from "@/app/db/prisma";
 import { runWithTenantContext } from "@/app/tenancy/tenant-context";
 
@@ -29,28 +30,6 @@ type PageProps = {
     sessionId?: string;
   };
 };
-
-function formatPrice(priceCents: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("en-NG", {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(priceCents / 100);
-  } catch {
-    return `${(priceCents / 100).toFixed(2)} ${currency}`;
-  }
-}
-
-function formatDuration(minutes: number): string {
-  if (minutes < 60) {
-    return `${minutes} min`;
-  }
-  const hours = Math.floor(minutes / 60);
-  const rem = minutes % 60;
-  return rem === 0 ? `${hours} hr` : `${hours} hr ${rem} min`;
-}
 
 function formatSlotLabel(startsAt: Date, timezone: string): string {
   try {
