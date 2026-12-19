@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import { formatDuration, formatPrice } from "@/app/lib/format";
+
 import { buildPublicTenantMetadata } from "./head";
 import { getPublicTenantBySlug, isPublicTenantInactive } from "./tenant";
 
@@ -8,28 +10,6 @@ import { getPublicTenantBySlug, isPublicTenantInactive } from "./tenant";
 export const revalidate = 60;
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-function formatPrice(priceCents: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("en-NG", {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(priceCents / 100);
-  } catch {
-    return `${(priceCents / 100).toFixed(2)} ${currency}`;
-  }
-}
-
-function formatDuration(minutes: number): string {
-  if (minutes < 60) {
-    return `${minutes} min`;
-  }
-  const hours = Math.floor(minutes / 60);
-  const rem = minutes % 60;
-  return rem === 0 ? `${hours} hr` : `${hours} hr ${rem} min`;
-}
 
 type PageProps = {
   params: { slug: string };
